@@ -7537,7 +7537,6 @@
     "Intercepted {{intercepted}}, flagged {{flagged}}": "攔截 {{intercepted}} 次，標記 {{flagged}} 次",
     "Intercepted": "已攔截",
     "Stream cut off with an error, not retried": "串流輸出已截斷並報錯，未重試",
-    "Response withheld: thinking signature time drift exceeded the limit": "回應已攔截：思考簽名時間漂移超出閾值",
     "Only Anthropic channels are checked; other channel types (AWS, Vertex and others) are not.": "僅校驗 Anthropic 管道，其他管道類型（AWS、Vertex 等）不校驗。",
     "Leave empty for the default. For the 429 type the default is the text of Anthropic rate-limit errors; {limit}, {scope}, {model} and {org} are filled in. Must not mention signatures or drift.": "留空使用預設文案。429 類型的預設文案就是 Anthropic 官方限流報錯的原文，會自動填入 {limit}、{scope}、{model}、{org}。不能提及簽名或漂移。",
     "Anthropic usage tier": "Anthropic 用量等級",

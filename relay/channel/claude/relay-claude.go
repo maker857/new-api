@@ -345,16 +345,43 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	var err *types.NewAPIError
 	drift := NewStreamSignatureDrift(c, info, claudeInfo)
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		err = HandleStreamResponseData(c, info, claudeInfo, data)
-		if err == nil && drift != nil {
-			err = drift.AfterEvent(data)
+		if drift == nil {
+			if err = HandleStreamResponseData(c, info, claudeInfo, data); err != nil {
+				sr.Stop(err)
+			}
+			return
 		}
-		if err != nil {
-			sr.Stop(err)
+		events, driftErr := drift.Admit(data)
+		for _, event := range events {
+			if err = HandleStreamResponseData(c, info, claudeInfo, event); err != nil {
+				sr.Stop(err)
+				return
+			}
 		}
+		if driftErr == nil {
+			return
+		}
+		err = driftErr
+		if !drift.Delivered() {
+			// Nothing reached the client: stop reading so the retry starts now.
+			sr.Stop(driftErr)
+			return
+		}
+		// Drain first, so a client that disconnects on the error event can no
+		// longer stop the upstream from being read to its end.
+		sr.Drain(driftErr)
+		drift.EndClientStream()
 	})
+	if err == nil {
+		for _, event := range drift.Unfinished() {
+			if err = HandleStreamResponseData(c, info, claudeInfo, event); err != nil {
+				break
+			}
+		}
+	}
 	info.StreamStatus.RequireTerminal()
 	if err != nil {
+		drift.RecordWithheld()
 		return nil, err
 	}
 

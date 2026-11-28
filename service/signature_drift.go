@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -68,6 +69,7 @@ type signatureDriftState struct {
 	flagged                int
 	lastAttemptIntercepted bool
 	withheldUsage          *dto.Usage
+	withheldEstimated      bool
 	withheldMessageID      string
 	withheldDelivered      bool
 	lastAttemptDelivered   bool
@@ -209,9 +211,11 @@ func CheckSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, signature 
 }
 
 // NoteSignatureDriftWithheld keeps the usage of the attempt being stopped so
-// the intercept log can show what it would have cost. delivered is true when
-// part of a stream had already reached the client before it was cut off.
-func NoteSignatureDriftWithheld(c *gin.Context, usage *dto.Usage, messageID string, delivered bool) {
+// the intercept log can show what it would have cost. estimated is true when
+// the output tokens were estimated because upstream never reported them.
+// delivered is true when part of a stream had already reached the client
+// before it was cut off.
+func NoteSignatureDriftWithheld(c *gin.Context, usage *dto.Usage, estimated bool, messageID string, delivered bool) {
 	state := getSignatureDriftState(c, true)
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -219,25 +223,29 @@ func NoteSignatureDriftWithheld(c *gin.Context, usage *dto.Usage, messageID stri
 		cloned := *usage
 		state.withheldUsage = &cloned
 	}
+	state.withheldEstimated = estimated
 	state.withheldMessageID = messageID
 	state.withheldDelivered = delivered
 }
 
-// NewSignatureDriftError is the error of a stopped attempt. It carries status
-// 429, so the ordinary retry rules decide on it exactly as on an upstream 429.
-// A stream already partly sent is never retried: the retry would append a
-// second answer to it. The internal code routes logging and is replaced
-// before anything reaches the client.
+// NewSignatureDriftError is the error of a stopped attempt. A withheld attempt
+// carries status 429, so the ordinary retry rules decide on it exactly as on an
+// upstream 429. A stream already partly sent carries 200, the status its client
+// received before the error event, and is never retried: the retry would
+// append a second answer to it. The internal code routes logging and is
+// replaced before anything reaches the client.
 func NewSignatureDriftError(check SignatureDriftCheck, delivered bool) *types.NewAPIError {
 	detail := check.Reason
 	if check.DriftMsRequestID != nil {
 		detail = fmt.Sprintf("%s, drift %.1fs from request id", check.Reason, float64(*check.DriftMsRequestID)/1000)
 	}
+	status := operation_setting.SignatureDriftRateLimitError.Status
 	options := []types.NewAPIErrorOptions{types.ErrOptionWithNoRecordErrorLog()}
 	if delivered {
+		status = http.StatusOK
 		options = append(options, types.ErrOptionWithSkipRetry())
 	}
-	return types.NewErrorWithStatusCode(errors.New("thinking signature time drift: "+detail), types.ErrorCodeSignatureTimeDrift, operation_setting.SignatureDriftRateLimitError.Status, options...)
+	return types.NewErrorWithStatusCode(errors.New("thinking signature time drift: "+detail), types.ErrorCodeSignatureTimeDrift, status, options...)
 }
 
 func IsSignatureDriftError(err *types.NewAPIError) bool {
@@ -278,8 +286,8 @@ func RecordSignatureDriftAttempt(c *gin.Context, channelID int, relayInfo *relay
 			break
 		}
 	}
-	usage, delivered := state.withheldUsage, state.withheldDelivered
-	state.withheldUsage, state.withheldMessageID, state.withheldDelivered = nil, "", false
+	usage, estimated, delivered := state.withheldUsage, state.withheldEstimated, state.withheldDelivered
+	state.withheldUsage, state.withheldEstimated, state.withheldMessageID, state.withheldDelivered = nil, false, "", false
 	state.lastAttemptDelivered = delivered
 	state.lastAttemptIntercepted = true
 	state.mu.Unlock()
@@ -296,7 +304,7 @@ func RecordSignatureDriftAttempt(c *gin.Context, channelID int, relayInfo *relay
 			"completion_tokens":     usage.CompletionTokens,
 			"cache_read_tokens":     usage.PromptTokensDetails.CachedTokens,
 			"cache_creation_tokens": usage.PromptTokensDetails.CachedCreationTokens,
-			"completion_estimated":  true,
+			"completion_estimated":  estimated,
 		}
 	}
 	other.SetAdmin("signature_intercept", detail)
@@ -305,8 +313,18 @@ func RecordSignatureDriftAttempt(c *gin.Context, channelID int, relayInfo *relay
 	if startTime.IsZero() {
 		startTime = time.Now()
 	}
+	// The row shows what the client received, never the reason it was withheld.
+	clientErr := SignatureDriftStreamError()
+	if !delivered {
+		format := types.RelayFormatOpenAI
+		if relayInfo != nil {
+			format = relayInfo.RelayFormat
+		}
+		clientErr = SignatureDriftClientError(c, relayInfo, format)
+	}
 	model.RecordSignatureInterceptLog(c, c.GetInt("id"), model.RecordSignatureInterceptLogParams{
 		ChannelId:        channelID,
+		Content:          clientErr.MaskSensitiveErrorWithStatusCode(),
 		ModelName:        c.GetString("original_model"),
 		TokenName:        c.GetString("token_name"),
 		TokenId:          c.GetInt("token_id"),
@@ -359,7 +377,7 @@ func FinishSignatureDrift(c *gin.Context, relayInfo *relaycommon.RelayInfo, form
 
 	clientErr := SignatureDriftClientError(c, relayInfo, format)
 	if state.lastAttemptDelivered {
-		clientErr = signatureDriftStreamError()
+		clientErr = SignatureDriftStreamError()
 	}
 	if constant.ErrorLogEnabled {
 		other := model.NewLogOther()
@@ -381,13 +399,13 @@ func FinishSignatureDrift(c *gin.Context, relayInfo *relaycommon.RelayInfo, form
 	return clientErr
 }
 
-// signatureDriftStreamError ends a stream cut off mid-way. It is exactly the
+// SignatureDriftStreamError ends a stream cut off mid-way. It is exactly the
 // mid-stream error Anthropic documents (event: error, overloaded_error,
 // "Overloaded") and the one newapi already relays when an Anthropic upstream
 // overloads mid-stream, so clients treat it as an ordinary interrupted stream.
-// The status is only internal: the 200 response has already started.
-func signatureDriftStreamError() *types.NewAPIError {
-	return types.WithClaudeError(types.ClaudeError{Type: "overloaded_error", Message: "Overloaded"}, 529,
+// Its status is the 200 the client's response had already started with.
+func SignatureDriftStreamError() *types.NewAPIError {
+	return types.WithClaudeError(types.ClaudeError{Type: "overloaded_error", Message: "Overloaded"}, http.StatusOK,
 		types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 }
 
@@ -455,11 +473,15 @@ func SignatureDriftClientError(c *gin.Context, relayInfo *relaycommon.RelayInfo,
 
 // AppendSignatureDriftAdminInfo adds the request's signature checks to a log
 // under admin_info and sets the marker the log filter and the console use.
+// The marker follows the attempt the log reports on, the last one: a request
+// answered after a withheld attempt is unmarked, because that attempt has an
+// intercept log of its own. The check history stays for the details popup.
 func AppendSignatureDriftAdminInfo(c *gin.Context, other *model.LogOther) {
 	state := getSignatureDriftState(c, false)
 	if state == nil || other == nil {
 		return
 	}
+	lastAttempt := RequestPolicy(c).Attempts
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if len(state.checks) == 0 {
@@ -470,10 +492,18 @@ func AppendSignatureDriftAdminInfo(c *gin.Context, other *model.LogOther) {
 		"flagged":     state.flagged,
 		"checks":      state.checks,
 	})
+	intercepted, flagged := false, false
+	for _, check := range state.checks {
+		if check.Attempt != lastAttempt {
+			continue
+		}
+		intercepted = intercepted || check.Outcome == SignatureDriftIntercepted
+		flagged = flagged || check.Outcome == SignatureDriftFlagged
+	}
 	switch {
-	case state.intercepted > 0:
+	case intercepted:
 		other.SetAdmin(model.SignatureDriftFlagKey, "intercepted")
-	case state.flagged > 0:
+	case flagged:
 		other.SetAdmin(model.SignatureDriftFlagKey, "flagged")
 	}
 }

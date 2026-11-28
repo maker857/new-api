@@ -340,12 +340,11 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	}
 }
 
-// SignatureInterceptLogContent is the fixed content of an intercept log row;
-// the web console translates it.
-const SignatureInterceptLogContent = "Response withheld: thinking signature time drift exceeded the limit"
-
 type RecordSignatureInterceptLogParams struct {
-	ChannelId        int
+	ChannelId int
+	// Content is the error the client received for this attempt, or would
+	// have received had it not been retried, in the form of an error log.
+	Content          string
 	ModelName        string
 	TokenName        string
 	TokenId          int
@@ -365,7 +364,7 @@ func RecordSignatureInterceptLog(c *gin.Context, userId int, params RecordSignat
 		Username:          c.GetString("username"),
 		CreatedAt:         common.GetTimestamp(),
 		Type:              LogTypeSignatureIntercept,
-		Content:           SignatureInterceptLogContent,
+		Content:           params.Content,
 		PromptTokens:      params.PromptTokens,
 		CompletionTokens:  params.CompletionTokens,
 		TokenName:         params.TokenName,

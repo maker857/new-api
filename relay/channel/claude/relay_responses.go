@@ -83,25 +83,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return true
 	}
 
-	drift := NewStreamSignatureDrift(c, info, claudeInfo)
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		if drift != nil {
-			defer func() {
-				if streamErr != nil || sr.IsStopped() {
-					return
-				}
-				if driftErr := drift.AfterEvent(data); driftErr != nil {
-					// End the stream with the Responses-native failure events newapi
-					// sends when Anthropic itself overloads mid-stream, and keep the
-					// relay from appending a second, Chat-style error after them.
-					if failResponsesStream(errors.New("Overloaded")) {
-						c.Set("native_response_committed", true)
-					}
-					streamErr = driftErr
-					sr.Stop(driftErr)
-				}
-			}()
-		}
+	handleEvent := func(data string, sr *helper.StreamResult) {
 		var claudeResponse dto.ClaudeResponse
 		if err := common.UnmarshalJsonStr(data, &claudeResponse); err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal Claude stream event: %s", err.Error()))
@@ -176,8 +158,52 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 				return
 			}
 		}
+	}
+
+	drift := NewStreamSignatureDrift(c, info, claudeInfo)
+	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		if drift == nil {
+			handleEvent(data, sr)
+			return
+		}
+		events, driftErr := drift.Admit(data)
+		for _, event := range events {
+			handleEvent(event, sr)
+			if sr.IsStopped() {
+				return
+			}
+		}
+		if driftErr == nil {
+			return
+		}
+		streamErr = driftErr
+		if !drift.Delivered() {
+			// Nothing reached the client: stop reading so the retry starts now.
+			sr.Stop(driftErr)
+			return
+		}
+		// Drain first, so a client that disconnects on the failure events can
+		// no longer stop the upstream from being read to its end.
+		sr.Drain(driftErr)
+		// End the stream with the Responses-native failure events newapi sends
+		// when Anthropic itself overloads mid-stream, and keep the relay from
+		// appending a second, Chat-style error after them.
+		if failResponsesStream(errors.New("Overloaded")) {
+			c.Set("native_response_committed", true)
+		}
 	})
+	if streamErr == nil && !streamFailed {
+		// The scanner has finished, so a stop requested here has nothing left
+		// to stop; streamErr still reports a failure.
+		for _, event := range drift.Unfinished() {
+			handleEvent(event, &helper.StreamResult{})
+			if streamErr != nil || streamFailed {
+				break
+			}
+		}
+	}
 	if streamErr != nil {
+		drift.RecordWithheld()
 		return nil, streamErr
 	}
 	if streamFailed {

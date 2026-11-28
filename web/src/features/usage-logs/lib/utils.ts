@@ -29,6 +29,7 @@ import {
 } from '../api'
 import {
   LOG_TYPES,
+  LOG_TYPE_ENUM,
   DISPLAYABLE_LOG_TYPES,
   TIMING_LOG_TYPES,
 } from '../constants'
@@ -64,7 +65,11 @@ export function isTimingLogType(type: number): boolean {
  * Get log type configuration by type number
  */
 export function getLogTypeConfig(type: number) {
-  return LOG_TYPES.find((t) => t.value === type) || LOG_TYPES[0]
+  // A withheld signature-drift attempt is shown as the error its client
+  // received; only the admin marker in the details column tells them apart.
+  const shown =
+    type === LOG_TYPE_ENUM.SIGNATURE_INTERCEPT ? LOG_TYPE_ENUM.ERROR : type
+  return LOG_TYPES.find((t) => t.value === shown) || LOG_TYPES[0]
 }
 
 /**

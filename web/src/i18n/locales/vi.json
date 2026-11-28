@@ -7537,7 +7537,6 @@
     "Intercepted {{intercepted}}, flagged {{flagged}}": "Đã chặn {{intercepted}}, đánh dấu {{flagged}}",
     "Intercepted": "Đã chặn",
     "Stream cut off with an error, not retried": "Luồng bị cắt kèm lỗi, không thử lại",
-    "Response withheld: thinking signature time drift exceeded the limit": "Đã giữ phản hồi: độ lệch thời gian chữ ký suy nghĩ vượt ngưỡng",
     "Only Anthropic channels are checked; other channel types (AWS, Vertex and others) are not.": "Chỉ kiểm tra kênh Anthropic; các loại kênh khác (AWS, Vertex…) không được kiểm tra.",
     "Leave empty for the default. For the 429 type the default is the text of Anthropic rate-limit errors; {limit}, {scope}, {model} and {org} are filled in. Must not mention signatures or drift.": "Để trống để dùng mặc định. Với loại 429, mặc định là nguyên văn lỗi giới hạn của Anthropic; {limit}, {scope}, {model} và {org} được điền tự động. Không được nhắc đến chữ ký hay độ lệch.",
     "Anthropic usage tier": "Cấp sử dụng Anthropic",

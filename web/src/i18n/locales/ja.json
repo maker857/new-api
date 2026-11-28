@@ -7537,7 +7537,6 @@
     "Intercepted {{intercepted}}, flagged {{flagged}}": "遮断 {{intercepted}} 件、マーク {{flagged}} 件",
     "Intercepted": "遮断済み",
     "Stream cut off with an error, not retried": "ストリームをエラーで打ち切り、再試行なし",
-    "Response withheld: thinking signature time drift exceeded the limit": "応答を保留：思考署名の時刻のずれが上限を超えました",
     "Only Anthropic channels are checked; other channel types (AWS, Vertex and others) are not.": "Anthropic チャネルのみチェックし、他のチャネル種別（AWS、Vertex など）はチェックしません。",
     "Leave empty for the default. For the 429 type the default is the text of Anthropic rate-limit errors; {limit}, {scope}, {model} and {org} are filled in. Must not mention signatures or drift.": "空欄で既定の文言。429 の既定は Anthropic のレート制限エラーの原文で、{limit}、{scope}、{model}、{org} が埋め込まれます。署名やずれに触れてはいけません。",
     "Anthropic usage tier": "Anthropic 利用ティア",

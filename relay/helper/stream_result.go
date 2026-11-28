@@ -14,6 +14,8 @@ type StreamResult struct {
 	status  *relaycommon.StreamStatus
 	stopped bool
 	done    bool
+	// onDrain switches the scanner to reading the upstream to its end.
+	onDrain func()
 }
 
 func newStreamResult(status *relaycommon.StreamStatus) *StreamResult {
@@ -38,6 +40,21 @@ func (r *StreamResult) Stop(err error) {
 	r.Error(err)
 	r.status.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
 	r.stopped = true
+}
+
+// Drain records a fatal error like Stop, but the upstream is read to its end
+// instead of being closed: the handler keeps receiving the remaining events
+// and must not write them to the client. It takes effect at once, so a
+// handler that calls it before writing its final error to the client is sure
+// that a client disconnecting on that error no longer ends the read. Pings
+// stop. Use it only when the rest of the upstream response is still needed
+// after the client's stream has ended.
+func (r *StreamResult) Drain(err error) {
+	r.Error(err)
+	r.status.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
+	if r.onDrain != nil {
+		r.onDrain()
+	}
 }
 
 // Done signals that the handler has finished processing normally

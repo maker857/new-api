@@ -145,6 +145,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		wg          sync.WaitGroup // 用于等待所有 goroutine 退出
 		cleanupOnce sync.Once
 		stopOnce    sync.Once
+		// drainChan closes when the handler calls Drain: the client's stream
+		// is over, but the upstream is read to its end.
+		drainChan = make(chan struct{})
+		drainOnce sync.Once
 	)
 
 	stop := func() {
@@ -233,6 +237,8 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					return
 				case <-stopChan:
 					return
+				case <-drainChan:
+					return
 				case <-c.Request.Context().Done():
 					// 监听客户端断开连接
 					return
@@ -246,6 +252,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	dataChan := make(chan string, 10)
 	sr := newStreamResult(info.StreamStatus)
+	sr.onDrain = func() { drainOnce.Do(func() { close(drainChan) }) }
 
 	wg.Add(1)
 	gopool.Go(func() {
@@ -347,6 +354,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, nil)
 	case <-stopChan:
 		// EndReason already set by the goroutine that triggered stopChan
+	case <-drainChan:
+		// The handler ended the client's stream but needs the rest of the
+		// upstream response, so a client disconnect no longer stops the read.
+		select {
+		case <-ticker.C:
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, nil)
+		case <-stopChan:
+		}
 	case <-c.Request.Context().Done():
 		// 客户端断开：立即 cleanup 关闭上游 resp.Body，解除 scanner 阻塞并让上游停止生成，
 		// 避免为已放弃的请求继续消费上游 token。

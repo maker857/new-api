@@ -358,6 +358,66 @@ func TestStreamScannerHandler_ClientCancelAbortsUpstreamAndReturns(t *testing.T)
 	assert.NotContains(t, body, "second")
 }
 
+// Drain contract: after the handler ends the client's stream with Drain, the
+// upstream is read to its end even when the client disconnects, every later
+// event still reaches the handler, and the handler's stop reason is kept.
+func TestStreamScannerHandler_DrainReadsUpstreamAfterClientGone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		_ = pr.Close()
+		_ = pw.Close()
+	})
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+	resp := &http.Response{Body: pr}
+	info := &relaycommon.RelayInfo{DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{}}
+
+	var received []string
+	drained := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+			received = append(received, data)
+			if data == "first" {
+				sr.Drain(fmt.Errorf("cut after first"))
+				close(drained)
+			}
+		})
+		close(done)
+	}()
+
+	_, err := fmt.Fprint(pw, "data: first\n")
+	require.NoError(t, err)
+	select {
+	case <-drained:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first chunk")
+	}
+	cancel()
+
+	_, err = fmt.Fprint(pw, "data: second\ndata: third\n")
+	require.NoError(t, err, "upstream must stay open after the client is gone")
+	select {
+	case <-done:
+		t.Fatal("handler returned before upstream finished")
+	case <-time.After(100 * time.Millisecond):
+	}
+	require.NoError(t, pw.Close())
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not return after upstream finished")
+	}
+	assert.Equal(t, []string{"first", "second", "third"}, received)
+	assert.Equal(t, relaycommon.StreamEndReasonHandlerStop, info.StreamStatus.EndReason)
+}
+
 // ---------- Ping tests ----------
 
 func TestStreamScannerHandler_PingSentDuringSlowUpstream(t *testing.T) {

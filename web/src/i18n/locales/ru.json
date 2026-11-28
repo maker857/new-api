@@ -7537,7 +7537,6 @@
     "Intercepted {{intercepted}}, flagged {{flagged}}": "Перехвачено {{intercepted}}, помечено {{flagged}}",
     "Intercepted": "Перехвачено",
     "Stream cut off with an error, not retried": "Поток оборван с ошибкой, без повтора",
-    "Response withheld: thinking signature time drift exceeded the limit": "Ответ удержан: дрейф времени подписи рассуждений превысил лимит",
     "Only Anthropic channels are checked; other channel types (AWS, Vertex and others) are not.": "Проверяются только каналы Anthropic; другие типы (AWS, Vertex и др.) — нет.",
     "Leave empty for the default. For the 429 type the default is the text of Anthropic rate-limit errors; {limit}, {scope}, {model} and {org} are filled in. Must not mention signatures or drift.": "Пусто — текст по умолчанию. Для типа 429 это текст ошибок лимита Anthropic; подставляются {limit}, {scope}, {model} и {org}. Нельзя упоминать подписи или дрейф.",
     "Anthropic usage tier": "Уровень использования Anthropic",

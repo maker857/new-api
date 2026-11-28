@@ -7537,7 +7537,6 @@
     "Intercepted {{intercepted}}, flagged {{flagged}}": "Intercepted {{intercepted}}, flagged {{flagged}}",
     "Intercepted": "Intercepted",
     "Stream cut off with an error, not retried": "Stream cut off with an error, not retried",
-    "Response withheld: thinking signature time drift exceeded the limit": "Response withheld: thinking signature time drift exceeded the limit",
     "Only Anthropic channels are checked; other channel types (AWS, Vertex and others) are not.": "Only Anthropic channels are checked; other channel types (AWS, Vertex and others) are not.",
     "Leave empty for the default. For the 429 type the default is the text of Anthropic rate-limit errors; {limit}, {scope}, {model} and {org} are filled in. Must not mention signatures or drift.": "Leave empty for the default. For the 429 type the default is the text of Anthropic rate-limit errors; {limit}, {scope}, {model} and {org} are filled in. Must not mention signatures or drift.",
     "Anthropic usage tier": "Anthropic usage tier",

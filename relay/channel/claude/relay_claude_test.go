@@ -703,8 +703,25 @@ func newSignatureDriftContext() (*gin.Context, *httptest.ResponseRecorder, *rela
 	return c, recorder, info
 }
 
-// A stream is never held: a drifted signature cuts it off after the thinking
-// already sent, and the cut-off attempt is not retried. Observe mode only flags.
+// withSignatureInterceptLogDB gives the test in-memory main and log databases:
+// the channel lookup of error rewriting reads the main one, and the intercept
+// log a withheld attempt writes is read back from the log one.
+func withSignatureInterceptLogDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}))
+	previousDB, previousLogDB, previousErrorLog := model.DB, model.LOG_DB, constant.ErrorLogEnabled
+	model.DB, model.LOG_DB, constant.ErrorLogEnabled = db, db, false
+	t.Cleanup(func() { model.DB, model.LOG_DB, constant.ErrorLogEnabled = previousDB, previousLogDB, previousErrorLog })
+	return db
+}
+
+// Thinking text streams live, but a signature reaches the client only after it
+// passed the check. A drifted signature ends the client's stream right after
+// the thinking text with Anthropic's mid-stream error; the cut-off attempt is
+// not retried, and the rest of the upstream response is still read so the
+// intercept log carries the usage upstream reported. Observe mode only flags.
 func TestClaudeStreamSignatureDriftTruncates(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
@@ -725,22 +742,97 @@ func TestClaudeStreamSignatureDriftTruncates(t *testing.T) {
 			if tc.decodeAction != "" {
 				operation_setting.GetSignatureDriftSetting().DecodeFailureAction = tc.decodeAction
 			}
+			logDB := withSignatureInterceptLogDB(t)
 			c, recorder, info := newSignatureDriftContext()
-			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(claudeThinkingStream(tc.signature())))}
+			signature := tc.signature()
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(claudeThinkingStream(signature)))}
 
 			_, apiErr := ClaudeStreamHandler(c, resp, info)
 
 			body := recorder.Body.String()
-			assert.Contains(t, body, `"let me think"`, "thinking streams without being held")
+			assert.Contains(t, body, `"let me think"`, "thinking text streams without being held")
 			if !tc.wantTruncated {
 				require.Nil(t, apiErr)
+				signatureAt := strings.Index(body, `"signature_delta"`)
+				require.GreaterOrEqual(t, signatureAt, 0, "a signature that passed is released")
+				assert.Less(t, signatureAt, strings.Index(body, `"content_block_stop"`), "the signature stays ahead of its block's stop event")
 				assert.Contains(t, body, `"391"`)
 				return
 			}
 			require.NotNil(t, apiErr)
 			assert.Equal(t, types.ErrorCodeSignatureTimeDrift, apiErr.GetErrorCode())
 			assert.True(t, types.IsSkipRetryError(apiErr), "a partly sent stream must not be retried")
+			assert.NotContains(t, body, `"signature_delta"`, "a drifted signature never reaches the client")
+			assert.NotContains(t, body, `"content_block_stop"`)
 			assert.NotContains(t, body, `"391"`, "the answer after the drifted signature is cut off")
+			assert.Contains(t, body, `"overloaded_error"`, "the client's stream ends with the error at the cut")
+			assert.True(t, c.GetBool("native_response_committed"), "the relay must not send the error a second time")
+
+			service.RecordSignatureDriftAttempt(c, 7, info, true)
+			var intercept model.Log
+			require.NoError(t, logDB.Where("type = ?", model.LogTypeSignatureIntercept).First(&intercept).Error)
+			assert.Equal(t, 10, intercept.PromptTokens)
+			assert.Equal(t, 20, intercept.CompletionTokens, "usage comes from the upstream message_delta read after the cut")
+			assert.Equal(t, "status_code=200, Overloaded", intercept.Content, "the row shows what the client received")
+			assert.Contains(t, intercept.Other, `"completion_estimated":false`)
+		})
+	}
+}
+
+// Two edges of the held signature: when nothing has reached the client yet
+// the attempt fails retryable without writing anything, and a thinking block
+// the upstream never ends is passed on unchecked, as newapi relays any stream
+// that stops early.
+func TestClaudeStreamSignatureDriftEdges(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	drifted := thinkingSignature(time.Now().Add(-time.Hour))
+	for _, tc := range []struct {
+		name         string
+		events       []string
+		wantErr      bool
+		wantInClient string
+	}{
+		{
+			name: "cut before anything reached the client is retryable",
+			events: []string{
+				fmt.Sprintf(`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":%q}}`, drifted),
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"message_stop"}`,
+			},
+			wantErr: true,
+		},
+		{
+			name: "block the upstream never ended is passed on unchecked",
+			events: []string{
+				`{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5","usage":{"input_tokens":10,"output_tokens":1}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+				fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}`, drifted),
+			},
+			wantInClient: drifted,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSignatureDriftSetting(t, operation_setting.SignatureDriftModeEnforce)
+			withSignatureInterceptLogDB(t)
+			c, recorder, info := newSignatureDriftContext()
+			var body strings.Builder
+			for _, event := range tc.events {
+				body.WriteString("data: " + event + "\n\n")
+			}
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body.String()))}
+
+			_, apiErr := ClaudeStreamHandler(c, resp, info)
+
+			if !tc.wantErr {
+				require.Nil(t, apiErr)
+				assert.Contains(t, recorder.Body.String(), tc.wantInClient)
+				return
+			}
+			require.NotNil(t, apiErr)
+			assert.Equal(t, types.ErrorCodeSignatureTimeDrift, apiErr.GetErrorCode())
+			assert.False(t, types.IsSkipRetryError(apiErr), "nothing was sent, so the ordinary retry rules decide")
+			assert.Empty(t, recorder.Body.String(), "the drifted signature and the error stay with the relay")
+			assert.False(t, c.GetBool("native_response_committed"))
 		})
 	}
 }
@@ -769,7 +861,8 @@ func TestClaudeResponsesStreamSignatureDriftTruncates(t *testing.T) {
 	withSignatureDriftSetting(t, operation_setting.SignatureDriftModeEnforce)
 	c, recorder, info := newSignatureDriftContext()
 	info.RelayFormat = types.RelayFormatOpenAIResponses
-	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(claudeThinkingStream(thinkingSignature(time.Now().Add(-time.Hour)))))}
+	signature := thinkingSignature(time.Now().Add(-time.Hour))
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(claudeThinkingStream(signature)))}
 
 	_, apiErr := ClaudeResponsesStreamHandler(c, resp, info)
 
@@ -778,6 +871,7 @@ func TestClaudeResponsesStreamSignatureDriftTruncates(t *testing.T) {
 	assert.True(t, types.IsSkipRetryError(apiErr))
 	// The stream ends with the Responses protocol's own failure event, and
 	// the relay must not append a Chat-style error after it.
+	assert.NotContains(t, recorder.Body.String(), signature[:len(signature)/2], "a drifted signature never reaches the client")
 	assert.Contains(t, recorder.Body.String(), `"type":"response.failed"`)
 	assert.Contains(t, recorder.Body.String(), `Overloaded`)
 	assert.True(t, c.GetBool("native_response_committed"))
@@ -793,21 +887,16 @@ func TestSignatureDriftFinalErrorMatchesAnthropic(t *testing.T) {
 		wantStatus int
 		wantError  types.ClaudeError
 	}{
-		{name: "cut-off stream", delivered: true, wantStatus: 529, wantError: types.ClaudeError{Type: "overloaded_error", Message: "Overloaded"}},
+		{name: "cut-off stream", delivered: true, wantStatus: http.StatusOK, wantError: types.ClaudeError{Type: "overloaded_error", Message: "Overloaded"}},
 		{name: "withheld non-stream", delivered: false, wantStatus: http.StatusTooManyRequests, wantError: types.ClaudeError{Type: "rate_limit_error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withSignatureDriftSetting(t, operation_setting.SignatureDriftModeEnforce)
-			logDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-			require.NoError(t, err)
-			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
-			previousLogDB, previousErrorLog := model.LOG_DB, constant.ErrorLogEnabled
-			model.LOG_DB, constant.ErrorLogEnabled = logDB, false
-			t.Cleanup(func() { model.LOG_DB, constant.ErrorLogEnabled = previousLogDB, previousErrorLog })
+			logDB := withSignatureInterceptLogDB(t)
 			c, _, info := newSignatureDriftContext()
 			check, intercept := service.CheckSignatureDrift(c, info, thinkingSignature(time.Now().Add(-time.Hour)), 0, "msg_1")
 			require.True(t, intercept)
-			service.NoteSignatureDriftWithheld(c, nil, "msg_1", tc.delivered)
+			service.NoteSignatureDriftWithheld(c, nil, false, "msg_1", tc.delivered)
 			service.RecordSignatureDriftAttempt(c, 7, info, true)
 
 			final := service.FinishSignatureDrift(c, info, types.RelayFormatClaude, service.NewSignatureDriftError(check, tc.delivered))
@@ -820,6 +909,52 @@ func TestSignatureDriftFinalErrorMatchesAnthropic(t *testing.T) {
 				assert.Equal(t, tc.wantError.Message, got.Message, "no request id or custom text inside the documented payload")
 			}
 			assert.NotContains(t, strings.ToLower(got.Message), "signature")
+
+			// The intercept row shows the same error, never the reason.
+			var row model.Log
+			require.NoError(t, logDB.Where("type = ?", model.LogTypeSignatureIntercept).First(&row).Error)
+			assert.True(t, strings.HasPrefix(row.Content, fmt.Sprintf("status_code=%d, ", tc.wantStatus)), row.Content)
+			assert.NotContains(t, strings.ToLower(row.Content), "signature")
+		})
+	}
+}
+
+// The log marker follows the last attempt: an answer that came after a
+// withheld attempt is unmarked, a request whose last attempt was withheld is
+// red, and a drift let through in observe mode is yellow.
+func TestSignatureDriftMarkerFollowsLastAttempt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	drifted := thinkingSignature(time.Now().Add(-time.Hour))
+	for _, tc := range []struct {
+		name       string
+		mode       string
+		signatures []string // one per attempt
+		wantFlag   string
+	}{
+		{name: "answered after a withheld attempt", mode: operation_setting.SignatureDriftModeEnforce, signatures: []string{drifted, thinkingSignature(time.Now())}},
+		{name: "last attempt withheld", mode: operation_setting.SignatureDriftModeEnforce, signatures: []string{drifted, drifted}, wantFlag: "intercepted"},
+		{name: "drift let through in observe mode", mode: operation_setting.SignatureDriftModeObserve, signatures: []string{drifted}, wantFlag: "flagged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSignatureDriftSetting(t, tc.mode)
+			c, _, info := newSignatureDriftContext()
+			for i, signature := range tc.signatures {
+				if i > 0 {
+					service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: 7}, "default")
+				}
+				service.CheckSignatureDrift(c, info, signature, 0, "msg_1")
+			}
+			other := model.NewLogOther()
+
+			service.AppendSignatureDriftAdminInfo(c, other)
+
+			encoded := other.JSONString()
+			if tc.wantFlag == "" {
+				assert.NotContains(t, encoded, model.SignatureDriftFlagKey)
+			} else {
+				assert.Contains(t, encoded, fmt.Sprintf("%q:%q", model.SignatureDriftFlagKey, tc.wantFlag))
+			}
+			assert.Contains(t, encoded, `"checks":`, "the check history stays for the details popup")
 		})
 	}
 }

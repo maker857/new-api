@@ -114,6 +114,38 @@ export interface ToolSurchargeItem {
   price: number
 }
 
+export interface SignatureDriftCheck {
+  attempt: number
+  channel_id: number
+  block: number
+  outcome: 'passed' | 'intercepted' | 'flagged' | 'decode_failed'
+  reason?: string
+  sig_time?: number
+  request_time_ms: number
+  attempt_time_ms: number
+  checked_at_ms: number
+  drift_ms_request_id?: number
+  drift_ms_attempt?: number
+  base_time: string
+  max_early_seconds: number
+  max_late_seconds: number
+  // Decoded signature header.
+  header_version?: number
+  platform?: number
+  header_model?: string
+  marker?: string
+  identity?: string
+  signature_length?: number
+  fingerprint: string
+  upstream_message_id?: string
+}
+
+export interface SignatureDriftSummary {
+  intercepted: number
+  flagged: number
+  checks: SignatureDriftCheck[]
+}
+
 export interface LogOtherData {
   admin_info?: {
     request_policy?: PolicyEvent[]
@@ -146,6 +178,24 @@ export interface LogOtherData {
     }
     // Reject / intercept reason (admin only)
     reject_reason?: string
+    // Thinking signature time checks of this request (admin only).
+    signature_drift?: SignatureDriftSummary
+    signature_drift_flag?: 'intercepted' | 'flagged' | 'intercept_attempt'
+    // Set on a withheld attempt (type=8).
+    signature_intercept?: {
+      check: SignatureDriftCheck
+      would_be_quota: number
+      final: boolean
+      // The stream had partly reached the client and was cut off.
+      stream_truncated?: boolean
+      upstream_usage?: {
+        prompt_tokens: number
+        completion_tokens: number
+        cache_read_tokens: number
+        cache_creation_tokens: number
+        completion_estimated: boolean
+      }
+    }
     task_plugin?: TaskPluginInfo
   }
   root_info?: {

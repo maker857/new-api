@@ -218,6 +218,11 @@ func TestDecideRelayRetryReasons(t *testing.T) {
 			RequestPolicy(c).SessionModeSource = "global"
 		}, want: PolicyDecision{Action: "stop", Reason: "strict_session", Source: "global"}},
 		{name: "nil error", retries: 1, want: PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}},
+		// A withheld non-stream response fails with the default 429 and follows the
+		// ordinary status rules; a stream already partly sent is never retried.
+		{name: "withheld response retries as 429", err: NewSignatureDriftError(SignatureDriftCheck{Reason: "early"}, false), retries: 1, want: PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}},
+		{name: "withheld response respects attempt budget", err: NewSignatureDriftError(SignatureDriftCheck{Reason: "early"}, false), retries: 0, want: PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "global"}},
+		{name: "truncated stream is not retried", err: NewSignatureDriftError(SignatureDriftCheck{Reason: "early"}, true), retries: 1, want: PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())

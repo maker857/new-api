@@ -40,8 +40,9 @@ var requestPolicyDefaults = requestPolicyDefaultOptions()
 func requestPolicyDefaultOptions() map[string]string {
 	defaults := make(map[string]string)
 	for prefix, value := range map[string]any{
-		"channel_affinity_setting.": operation_setting.GetChannelAffinitySetting(),
-		"monitor_setting.":          operation_setting.GetMonitorSetting(),
+		"channel_affinity_setting.":                  operation_setting.GetChannelAffinitySetting(),
+		"monitor_setting.":                           operation_setting.GetMonitorSetting(),
+		operation_setting.SignatureDriftOptionPrefix: operation_setting.GetSignatureDriftSetting(),
 	} {
 		fields, err := config.ConfigToMap(value)
 		if err != nil {
@@ -65,7 +66,7 @@ func requestPolicyDefaultOptions() map[string]string {
 }
 
 func IsRequestPolicyOption(key string) bool {
-	if strings.HasPrefix(key, "channel_affinity_setting.") {
+	if strings.HasPrefix(key, "channel_affinity_setting.") || strings.HasPrefix(key, operation_setting.SignatureDriftOptionPrefix) {
 		return true
 	}
 	switch key {
@@ -171,6 +172,10 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	case "scheduled_all", "auto_ban_only", "passive_recovery":
 	default:
 		return nil, fmt.Errorf("invalid channel test mode")
+	}
+
+	if err := operation_setting.ValidateSignatureDriftOptions(raw); err != nil {
+		return nil, err
 	}
 
 	if snapshot.Affinity.MaxEntries < 0 || snapshot.Affinity.DefaultTTLSeconds < 0 {

@@ -78,6 +78,10 @@ const (
 	ErrorCodeModelNotFound          ErrorCode = "model_not_found"
 	ErrorCodePromptBlocked          ErrorCode = "prompt_blocked"
 
+	// ErrorCodeSignatureTimeDrift marks a response withheld because its thinking
+	// signature time drifted past the configured bound. It never reaches clients.
+	ErrorCodeSignatureTimeDrift ErrorCode = "signature_time_drift"
+
 	// sql error
 	ErrorCodeQueryDataError  ErrorCode = "query_data_error"
 	ErrorCodeUpdateDataError ErrorCode = "update_data_error"

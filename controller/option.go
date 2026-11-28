@@ -109,6 +109,10 @@ func GetOptions(c *gin.Context) {
 	}
 	options = append(options, &model.Option{
 		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
+	}, &model.Option{
+		Key: "FeishuWebhookConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["feishu_notify_setting.webhook_secret"]) != ""),
+	}, &model.Option{
+		Key: "FeishuSignSecretConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["feishu_notify_setting.sign_secret"]) != ""),
 	})
 	common.OptionMapRWMutex.Unlock()
 	// Display the same effective expressions used by pricing and settlement,
@@ -200,6 +204,14 @@ func UpdateOption(c *gin.Context) {
 		option.Value = common.Interface2String(option.Value.(int))
 	default:
 		option.Value = fmt.Sprintf("%v", option.Value)
+	}
+	if strings.HasPrefix(option.Key, operation_setting.SignatureDriftOptionPrefix) {
+		common.ApiErrorMsg(c, "signature drift options are saved through the request policy API")
+		return
+	}
+	if err := operation_setting.ValidateFeishuNotifyOption(option.Key, option.Value.(string)); err != nil {
+		common.ApiErrorMsg(c, err.Error())
+		return
 	}
 	switch option.Key {
 	case "channel_affinity_setting.claude_cache_model_regex":

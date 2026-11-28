@@ -92,9 +92,39 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			loadOptionsFromDatabase()
 			assert.Equal(t, "strict", CurrentRequestPolicy().Affinity.SessionMode)
 			assert.Equal(t, rules, CurrentRequestPolicy().Options["channel_affinity_setting.rules"], "a global mode never rewrites rule fields")
+			savedDrift := *operation_setting.GetSignatureDriftSetting()
+			t.Cleanup(func() { *operation_setting.GetSignatureDriftSetting() = savedDrift })
+			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{
+				"signature_drift_setting.enabled":             "true",
+				"signature_drift_setting.mode":                "enforce",
+				"signature_drift_setting.max_early_seconds":   "90",
+				"signature_drift_setting.max_late_seconds":    "0",
+				"signature_drift_setting.final_error_message": "Busy, retry later",
+			}))
+			// Values saved by retired options must not stop the policy from loading.
+			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{
+				"signature_drift_setting.replay_max_ms":      "1500",
+				"signature_drift_setting.final_error_preset": "custom:529",
+			}))
+			loadOptionsFromDatabase()
+			drift := operation_setting.GetSignatureDriftSetting()
+			assert.True(t, drift.Enabled)
+			assert.Equal(t, operation_setting.SignatureDriftModeEnforce, drift.Mode)
+			assert.Equal(t, 90, drift.MaxEarlySeconds)
+			assert.Equal(t, 0, drift.MaxLateSeconds, "0 means the late side is not limited")
 			snapshot := CurrentRequestPolicy()
 			assert.Error(t, UpdateRequestPolicyOptions(map[string]string{"channel_affinity_setting.session_mode": "unknown"}))
 			assert.Same(t, snapshot, CurrentRequestPolicy())
+			for key, value := range map[string]string{
+				"signature_drift_setting.mode":                "block",
+				"signature_drift_setting.max_late_seconds":    "-1",
+				"signature_drift_setting.channel_ids":         "1,a",
+				"signature_drift_setting.final_error_message": "thinking signature drift",
+				"signature_drift_setting.unknown":             "1",
+			} {
+				assert.Error(t, UpdateRequestPolicyOptions(map[string]string{key: value}), key)
+				assert.Same(t, snapshot, CurrentRequestPolicy(), key)
+			}
 			for _, value := range []string{"-1", "1.5", "bad", strconv.Itoa(math.MaxInt)} {
 				assert.Error(t, UpdateRequestPolicyOptions(map[string]string{"RetryTimes": value}))
 				assert.Same(t, snapshot, CurrentRequestPolicy())

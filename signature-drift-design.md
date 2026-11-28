@@ -1,0 +1,403 @@
+# 上游响应签名时间漂移检测 — 设计方案
+
+> 状态：已实现（2026-11-27 修订）　分支：`model-router-910`
+>
+> **修订说明（以本节为准，下文中关于「流式闸门 / 缓存 / 回放 / 等待上限」的内容已废弃）**
+>
+> - 不再缓存任何内容。
+> - 非流式：签名超出阈值时，本次尝试以所选错误预设的状态码失败（默认 429 限流），由 newapi 原有的重试规则（重试状态码、次数、会话、固定渠道）决定是否重试；重试用完后用户收到该错误。
+> - 流式：思考内容照常实时输出；签名在思考块末尾到达并超出阈值时，立即停止读取上游，以 Anthropic 官方文档规定的流内错误结束：`event: error` / `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`（Responses 出口用协议自身的 `response.failed` 事件），**不重试**（官方 SDK 也不重试流内错误）。
+> - 覆盖范围：只校验 Anthropic 类型渠道（channel type 14），出口格式包括 Claude / OpenAI / Gemini 与 `/v1/responses`；AWS Bedrock、Vertex、阿里、DeepSeek、MiniMax、自定义等复用 Claude 处理逻辑的渠道不校验。
+> - 设置项删除了 `stream_gate_max_buffer_kb`、`stream_gate_max_wait_seconds`、`replay_max_ms`；已保存的旧值会被忽略。
+> - 配置页位于「运维 → 签名时间校验」。
+
+## 0. 目标
+
+1. 从上游**最终响应**中提取签名（首期：Claude `thinking.signature` / `signature_delta`），解析出签名内时间。
+2. 与本次请求的基准时间（request id 时间）比较得到**漂移值**，超过后台阈值即判定异常。
+3. 异常响应**不返回下游**，按现有请求策略（重试次数、会话严格模式、固定渠道等）重试。
+4. 被拦截的尝试只对管理员 / root 可见；最终那条使用日志在「详情」左侧显示 ⚠ 标记。
+5. 新增飞书通知：每次拦截、以及最终因此失败时推送（newapi 时间 + request id + 漂移值等）。
+
+---
+
+## 1. 签名格式（依据 `D:\七言签名测试脚本\probe_thinking_signature.py`）
+
+解析路径（用 Go 移植脚本里的 `vi` / `pbf` / `decode`，只用标准库）：
+
+```
+signature (base64，标准字母表，validate=false)
+  └─ 顶层 protobuf
+       └─ field 2 (bytes) = envelope
+            ├─ field 1 (bytes) = header
+            │    ├─ f1  varint  header 版本
+            │    ├─ f2  varint  平台位（1=Bedrock；缺失=first-party）
+            │    ├─ f5  bytes   摘要
+            │    ├─ f6  bytes   模型（或代号）
+            │    ├─ f8  bytes   标记
+            │    ├─ f11 bytes   身份（workspace uuid / 12 位 AWS 账号）
+            │    └─ f21 varint  签发时间 iat —— Unix 秒，UTC   ← 本功能使用的时间
+            └─ field 5 (bytes) = 密文
+```
+
+- 签名时间 = header `f21`，**精度到秒**。漂移阈值按秒设置，判定时预留 ±1 s 的取整误差。
+- 解析失败的几种情况与脚本一致：base64 失败 / 顶层不是 protobuf / 缺 envelope / 缺 header / header 中**没有 f21**。是否拦截由 `decode_failure_action` 决定（默认 `pass`，只计数）。
+- 与脚本的一个差别：脚本在流式下把**所有** `signature_delta` 拼成一个串（只适合单个 thinking 块）。网关里要**按 `content_block` 的 index 分别拼接**，交错思考时会有多段签名。
+- 非流式下除了 `content[].signature`，也兼容脚本里检查的 `content_block_start.content_block.signature`（少数上游在块开头就给出完整签名）。
+- 首期用 observe 模式跑一段时间，统计 f21 的缺失率和漂移分布，再确定阈值并切换到 enforce。
+- 同一个 header 里的平台位（f2）、身份位（f11）、与 `message.id` 前缀（`msg_01` / `msg_bdrk_` / `msg_vrtx_`）是否一致，可以在 P3 作为「签名来源不一致」检测项加入，记录方式与漂移相同。本期只解析、记录到 admin_info，不参与拦截。
+
+---
+
+## 2. 现状梳理（与本功能相关的代码）
+
+| 环节 | 位置 | 说明 |
+|---|---|---|
+| request id 生成 | `common/utils.go:243-258` | `UTC yyyyMMddHHmmss + 9 位纳秒 + 8 位 hex 前缀 + 8 位随机`，前 23 位即接收时间（UTC，纳秒精度） |
+| 重试主循环 | `controller/relay.go:192-260` | `for retry <= common.RetryTimes`，每次 `getChannel` → `ClaudeHelper/relayHandler` → `DecideRelayRetry` |
+| 重试决策（请求策略） | `service/relay_error.go:20` `DecideRelayRetry` | 严格会话、固定渠道、SkipRetry、预算耗尽、状态码区间 |
+| 策略事件记录 | `service/request_policy.go` | `RecordPolicyFailure` / `PolicyEvent`，写入日志 admin_info |
+| Claude 非流 | `relay/channel/claude/relay-claude.go:361` `HandleClaudeResponseData` | 解析后才写回客户端，可在写之前校验 |
+| Claude 流 | `relay-claude.go:89` `HandleStreamResponseData` / `:337` `ClaudeStreamHandler` | 每个 SSE 事件解析后立即写回 |
+| 流心跳 | `relay/helper/common.go:89` `StartStreamKeepAlive` | 心跳会提前提交 200 头；现有代码已支持「头已提交后继续在流里报错」 |
+| 计费 | `relay.PrepareRequestBilling` / `RefundFailedRequestBilling`（`controller/relay.go:180-186`） | 预扣在循环外，失败整体退款；单次尝试失败不结算 |
+| 错误日志 | `service/relay_error.go:76` `RecordErrorLog` | `LogTypeError`，**普通用户可见**（`model/log.go:608` `GetUserLogs` 不过滤类型） |
+| 管理员字段 | `other.admin_info` | `formatUserLogs` 对普通用户剥离，已有 `quota_saturation` 先例 |
+| 通知 | `service/user_notify.go` | email / webhook / bark / gotify，无飞书 |
+| 前端日志列 | `web/src/features/usage-logs/components/columns/common-logs-columns.tsx:815`（Details 列） | `:127` 已有 admin-only 的 `quota_saturation` 标记先例 |
+| 请求策略设置页 | `web/src/features/system-settings/request-policies/` | 新设置放这里 |
+
+---
+
+## 3. 后端设计
+
+### 3.1 新增模块 `service/signature_drift/`（或 `service/signature_drift.go` + decoder 文件）
+
+```go
+type SignatureSample struct {
+    Source    string // "claude.thinking" / "claude.redacted_thinking" / ...
+    Raw       string // 原始签名（日志中只存前后各 8 位 + 长度 + sha256 前 12 位）
+    BlockIdx  int
+}
+
+type DriftResult struct {
+    Checked      bool
+    SigTime      time.Time
+    BaseTime     time.Time      // 基准时间
+    BaseSource   string         // "request_id" | "attempt_start"
+    DriftMs      int64          // SigTime - BaseTime，可正可负
+    Exceeded     bool
+    Direction    string         // "early"(签名早于基准) | "late"
+    DecodeError  string         // 解析失败原因（不判异常，见策略）
+}
+
+type SignatureTimeDecoder interface {
+    Name() string
+    Decode(raw string) (time.Time, error)
+}
+```
+
+- 注册表 `decoders map[string]SignatureTimeDecoder`，设置项选择使用哪个（或按渠道类型/渠道 ID 指定）。
+- 内置 decoder `claude_envelope_v1`：按 §1 的路径解析，取 header f21 作为签发时间（Unix 秒）。路径与字段号写成常量，格式变化时新增 decoder 即可。
+- 提供管理员调试接口 `POST /api/signature_drift/decode`（RootAuth）：粘贴签名 + request id，返回解析时间与漂移，用于校准。
+
+### 3.2 漂移计算
+
+- **基准时间**：从 request id 前 23 位解析（`20060102150405` + 9 位纳秒，UTC）。解析失败则退回 `ContextKeyRequestStartTime`。
+- ⚠ **重试时的注意点**：同一请求的所有重试共用一个 request id。第 3 次重试时，签名时间天然比 request id 晚「前几次尝试的耗时」，会被误判为漂移。因此设置项提供：
+  - `base_time = attempt_start`（**推荐默认**）：每次尝试开始时记录 `attemptStartedAt`，与之比较；
+  - `base_time = request_id`：严格按 request id 时间比较（就是你描述的规则）。
+  - 日志里**两个漂移值都记录**，飞书通知中显示与 request id 的漂移（符合你的要求），并附上本次尝试的漂移。
+- **拦截依据只有一条：|漂移| 超出后台设定的偏差值**（解析失败默认放行）。**判定**（阈值单位秒，可配置）：
+  - `drift < -max_early_seconds` → 异常（签名比请求还早，典型的缓存/重放响应）；
+  - `drift > max_late_seconds + 本次尝试耗时` → 异常（签名时间晚于响应结束过多，时间来源不可信）。
+  - 只设一个「最大偏差」时，两个方向共用 `max_drift_seconds`。
+- 一个响应中有多个签名（多段 thinking / 交错思考）时，取 |drift| 最大者判定，全部记录。
+
+### 3.3 拦截点
+
+**非流式**（`HandleClaudeResponseData`）：在 `common.Unmarshal` 之后、写回客户端之前，遍历 `content[]` 中 `type=thinking` 的 `signature`，调用校验；异常则直接返回 `NewAPIError`（见 3.4），不写任何字节。
+
+**流式**（`HandleStreamResponseData`）——采用「首签名闸门」：
+
+1. 请求开启了 thinking 且本渠道启用检测时，`ClaudeResponseInfo` 增加 `gate *signatureGate`。
+2. 闸门关闭期间，所有待写给客户端的事件（`message_start`、`content_block_start/delta` 等）**先进内存缓冲**，不写出；心跳照常（只写 ping，不影响重试）。
+3. 收到第一个 thinking 块的 `signature_delta` 并在 `content_block_stop` 时拼完整签名 → 校验：
+   - 通过 → 按顺序 flush 缓冲，闸门打开，后续事件直通；
+   - 异常 → 丢弃缓冲、停止读取上游（`sr.Stop(err)`），返回 3.4 的错误触发重试；
+   - 首个非 thinking 块（`text`/`tool_use`）先出现，说明没有思考签名 → 直接 flush 放行。
+4. 思考缓存**默认不设上限**（`stream_gate_max_buffer_kb = 0`），签名到达前的思考内容全部保留，签名通过后完整发给用户，不会丢失任何内容。单个请求的缓存大小天然受模型最大输出长度限制（`max_tokens`，Claude 最多约 12.8 万 token，约 2～3 MB），所以不设上限也不会无限增长。如服务器内存紧张，可在前端填一个上限；超过时也不是丢弃，而是把已缓存内容原样发给用户、放弃本次校验并标黄。
+**Claude 流式事件顺序**（闸门成立的前提）：
+
+```
+message_start
+content_block_start  index=0 type=thinking      ← 思考块永远排在最前
+content_block_delta  thinking_delta × N         ← 思考文字
+content_block_delta  signature_delta            ← 签名：在「思考块」末尾，不是整个响应末尾
+content_block_stop   index=0
+content_block_start  index=1 type=text          ← 正文从这里开始
+...
+message_stop
+```
+
+- 请求体没有开启 thinking（`thinking` 缺失或 `type=disabled`）→ 闸门根本不启用，事件直通。
+- 开启了 thinking 但模型这次没思考（adaptive 下常见）→ 第一个 `content_block_start` 就是 `text`/`tool_use`，此时立即放行。等待的只有 `message_start` 到第一个块之间的几十毫秒。
+- 交错思考（tool_use 之后再思考）的 thinking 块不在最前面，见第 5 点。
+
+**对耗时和流式体验的影响**（闸门的代价）：
+
+| 指标 | 影响 |
+|---|---|
+| 总耗时 | 不增加。只是把事件暂存，签名解析是微秒级 |
+| 正文首字时间 | **不变**。上游本来就要思考完才开始输出正文，签名在正文第一个字之前已经到达 |
+| 思考文字 | 不能实时滚动，签名到达后一次性出现（唯一的体验损失） |
+| 首字节时间 | 推迟约「思考时长」，期间只有 ping |
+| 不带 thinking 的请求 | 零影响 |
+| 连接超时 | 见下文「心跳」 |
+| 拦截发生时 | 用户等待 = 被丢弃那次的思考时长 + 重试那次的时长（这是拦截本身的成本，与是否缓冲无关） |
+
+**能否消除思考文字的延迟**：在「可以撤回已发内容」的前提下无法消除。思考文字一旦发给客户端就撤不回，重试时客户端会看到两段不同的思考，或收到两个 `message_start` 导致协议错乱。可用的缓解手段：
+
+1. **按思考展示方式区分**：如果请求选择了不返回思考文字（thinking_delta 为空，只有签名），闸门对用户**完全无感**。只对需要展示思考文字的请求产生延迟。具体字段以实现时对照上游 API 文档为准。
+2. **按渠道/模型/令牌选择模式**（设置项 `stream_gate_mode`）：
+   - `gate`（默认，可拦截）：上面的行为。
+   - `observe`（不延迟）：完全不缓冲，签名到达后只做标记 + 飞书通知，**无法拦截与重试**。适合可信渠道，或对思考实时展示敏感的用户/令牌。
+   - `strict_full_buffer`（全部拦截）：整个响应缓冲到结束，正文也失去流式，只建议对少数高风险渠道开启。
+3. **按渠道风险自动切换**（P3）：渠道近期拦截率为 0 时自动用 `observe`，出现拦截后在一段时间内切换为 `gate`。
+
+**降低用户感知的优化**：
+
+- **思考加速回放**：签名通过后，不一次性倾倒缓冲，而是按原 delta 顺序快速回放，总时长压缩到 `replay_max_ms`（默认 1500 ms，按缓冲字数分配节奏）。回放期间上游正文继续接收、排在后面。代价：正文首字最多推迟 `replay_max_ms`；设为 0 即一次性倾倒。
+- **签名通过前，任何字节都不发给客户端**（包括消息开头事件），保证：
+  - 客户端看到的消息 ID、模型、usage 全部来自最终通过的那次尝试，与我方日志一致；
+  - 最终失败时，客户端收到的是正常的 HTTP 错误状态码（502 等），而不是「200 + 流内错误」。
+- 已否决：提前发开头事件（会导致消息 ID 与日志不一致、最终失败时状态码变 200）；对冲请求（成本翻倍）；为减少拦截而改动选渠道逻辑（见 §3.4）。
+- 不做的事：不在等待期间伪造思考文字（会被客户端保存进对话历史，下一轮带回上游导致签名校验失败）；不提前发出 thinking 的 `content_block_start`。
+
+**日志对账**：下游与我方对账统一用 newapi 的请求 ID（响应头 `X-Oneapi-Request-Id`，错误信息里也带）。另外在消费日志 `other` 中记录最终尝试的上游消息 ID（`upstream_message_id`，用户可见，与客户端收到的一致）；被拦截尝试的上游消息 ID 只写在 type=8 拦截日志和 `admin_info` 里。
+
+**心跳与状态码的取舍**（重要）：
+
+- HTTP 状态码是响应的第一行，**任何心跳一旦发出，状态码就固定为 200**，之后失败只能在流里报错。
+- 现状：读上游流的阶段，`relay/helper/stream_scanner.go` 对所有出口格式按「Ping 间隔」发 `: PING`（需开启 `PingIntervalEnabled`）；Claude 出口还会在请求开始时就启动心跳（`controller/relay.go` `StartStreamKeepAlive`）。也就是说，**开启 Ping 时，现在的 newapi 最终失败就已经是「200 + 流内错误」**。
+- 本功能**不改变心跳行为**：不强制开启、不扩展到其他格式，跟随现有 Ping 设置。由此产生两种情况：
+
+| 系统 Ping 设置 | 闸门期间 | 最终失败时客户端收到 | 风险 |
+|---|---|---|---|
+| 开启 | 有心跳，连接不会空闲断开 | 200 + 流内错误（与现状相同） | 无新增 |
+| 关闭 | 思考期间完全没有字节 | 502 等正常错误状态码 | 思考时长超过客户端空闲超时（常见 60～600 s）时，客户端会先断开 |
+
+  **决定：Ping 保持关闭**（也是 newapi 默认值，`general_setting.go` 中 `PingIntervalEnabled: false`）。最终失败时客户端收到正常错误状态码。
+
+  **与原有重试一致，不额外设等待上限**：newapi 原有重试也是在给客户端发出任何数据之前进行，重试期间客户端同样收不到数据，原设计没有对这段等待设上限（只有上游空闲超时 `STREAMING_TIMEOUT`，默认 300 s）。本功能沿用这一点：被拦截的尝试和普通失败的尝试一样，只是失败得更晚（要等思考结束才知道）。`stream_gate_max_wait_seconds` 默认 0（不启用）；如需防止客户端空闲超时，可填一个从请求开始累计的上限，到达后放行并标黄。
+
+5. 闸门打开后的后续签名（交错思考）**只能标记+通知，无法再拦截**（已发给客户端）。如需全部拦截，提供 `strict_full_buffer` 开关：整个响应缓冲到 `message_stop` 再发（代价是流式变成伪流式，只建议对特定渠道开启）。
+
+**其他路径**：
+
+- 透传 / 选择字段透传模式（`native_response_committed`、最近提交的 selected-field pass-through）：在透传 writer 上加同样的闸门包装；如果某种透传模式无法缓冲，则该路径只做「标记+通知」，并在设置页说明。
+- OpenAI 格式出口（Claude→OpenAI 转换）、Gemini 出口：闸门放在「解析上游事件」这一层，与出口格式无关，可复用。
+- Realtime / WebSocket：不支持，跳过。
+- 扩展：Gemini `thoughtSignature`、Responses `encrypted_content` 后续只需新增 `SignatureSample` 提取器。
+
+### 3.4 错误与重试（复用请求策略）
+
+- 新增错误码 `types.ErrorCodeSignatureTimeDrift = "signature_time_drift"`，状态码 502，类型 `upstream_error`，**不带** SkipRetry，**不是** ChannelError。
+- `DecideRelayRetry`（`service/relay_error.go:20`）中，在「严格会话 / 固定渠道 / SkipRetry / 预算耗尽」这些检查**之后**、状态码区间判断**之前**插入：
+
+  ```go
+  if err.GetErrorCode() == types.ErrorCodeSignatureTimeDrift {
+      return PolicyDecision{Action: "retry", Reason: "signature_time_drift", Source: "signature_check"}
+  }
+  ```
+
+  这样重试次数（`common.RetryTimes`）、严格会话、固定渠道等规则全部沿用现有请求策略，而且不受「重试状态码区间」配置的影响。
+- **重试完全沿用 newapi 原有逻辑**：选渠道（优先级、权重、会话亲和）、重试次数、跨分组重试都不做任何改动，签名漂移错误只是作为「可重试错误」交给原有流程。原因：思考签名与签发它的上游账号绑定，多轮对话中客户端会把上一轮的签名带回来，如果为了避开问题渠道而换到别的渠道，带回的签名可能在新渠道校验失败。只有一个渠道时，原有逻辑会重试回同一渠道；重试次数用完仍超出阈值则按「最终失败」处理。
+- 不触发自动禁用渠道（`ShouldDisableChannel` 对该错误码返回 false），不改变渠道状态。
+- `RecordPolicyFailure` 记录的事件 `ErrorSource="signature_check"`，在现有「请求决策流程」详情里能直接看到。
+
+### 3.5 计费
+
+- 被拦截的尝试返回错误，**不进入结算**，用户不扣费；最终成功的那次正常结算；最终失败由 `RefundFailedRequestBilling` 全额退还预扣。现有链路已满足，不需要改计费代码。
+- 被拦截尝试的上游 usage（我方实际向上游付出的成本）写入拦截日志 `admin_info.signature_drift.upstream_usage`，只用于成本核算，**不计入用户额度、不计入看板统计**。
+- **按用户筛选费用时不会算入**：日志页的「用量 / RPM / TPM」统计（`model/log.go:742` `SumUsedQuota`）和 `SumUsedToken`（`:784`）都只统计 `type = 消费`；数据看板的 `quota_data` 只在写消费日志时累加（`model/log.go:412,478`）；用户余额 `used_quota` 只在结算时变化。拦截日志是 type=8 且 `quota=0`，上游用量只放在 `admin_info` 里，所以这三处都不会计入。实现时加一条测试锁住这一点。
+- **拦截日志展示「本应消费金额」**：拦截发生时按本次尝试的上游 usage 和当前价格算出金额，存入 `admin_info.signature_drift.would_be_quota`（只用于展示，不写 `quota` 字段）。管理员日志页的「费用」列对 type=8 显示为灰色带删除线的金额 + 「未计费」标签。
+- 管理员按用户筛选时：类型选「全部」时列表里会出现 type=8 的拦截行（可以看到本应消费金额），但页面顶部的「用量」合计、数据看板、用户余额都**不包含**它。用户最终成功的那次请求正常计费一次。
+- 管理员如果需要看「被拦截浪费的上游成本」，在日志页把类型筛选为「签名拦截」，或在 P3 增加单独的统计卡片，与用户费用分开展示。
+- 需确认流式闸门丢弃缓冲时，`claudeInfo.Usage` 不会被带到下一次尝试（每次尝试新建 `ClaudeResponseInfo`，当前已经满足，加测试锁住）。
+
+### 3.6 日志与可见性
+
+**a) 被拦截尝试的日志（只给管理员看）**
+
+- 新增 `model.LogTypeSignatureIntercept = 8`（无需改表）。
+- 被拦截时**不走** `RecordErrorLog`（它是用户可见的错误日志），改为写一条 type=8 的日志，user_id / token / 渠道 / 模型照常填写，以便管理员按用户筛选。
+- `GetUserLogs`、用户侧统计（`SumUsedQuota` 等）、用户导出、按 token 查询（`GetLogByTokenId`）都加上 `type <> 8` 过滤；管理员查询（`GetAllLogs`）正常返回。
+- `other` 内容（全部放在 `admin_info.signature_drift` 下）：
+  ```json
+  {"attempt":2,"channel_id":140,"sig_time":"...","base_time":"...",
+   "drift_ms_request_id":-372000,"drift_ms_attempt":-371200,"threshold_s":120,
+   "direction":"early","sig_fingerprint":"ab12…ef90/len=344/sha=1f3c9a0b77de",
+   "decoder":"claude_envelope_v1","stream":true,"upstream_usage":{...}}
+  ```
+
+**b) 下游用户看到的最终日志**
+
+- 重试后成功：正常的 consume 日志；`admin_info.signature_drift = {intercepted:2, attempts:[…摘要…], final:"passed"}`，普通用户的这部分会被剥离。
+- 最终失败：仍写用户可见的 error 日志，但返回给用户的错误信息与日志 content 都使用**通用文案**，不暴露签名、漂移等信息；`admin_info.signature_drift.final = "failed"`。
+
+**最终失败时返回给下游的错误**：
+
+- 内部错误码 `signature_time_drift` 只在重试循环内使用。重试结束、准备返回给客户端前，按所选预设换成固定的通用错误（默认「上游不可用」：HTTP **502**，`code = bad_response`，`type = upstream_error`，即现有常量 `types.ErrorCodeBadResponse` / `ErrorTypeUpstreamError`）。原因：OpenAI 格式的错误体会带上 `code` 字段（`relaykit/types/error.go` `ToOpenAIError`），不替换就会把 `signature_time_drift` 暴露给用户。
+- 文案在前端可设置（`final_error_preset` + `final_error_message`，见下方预设表），默认中文「上游服务暂时不可用，请稍后重试」/ 英文 "Upstream service temporarily unavailable, please try again later"，按请求语言走后端 i18n（`i18n.T`）。末尾由现有逻辑自动追加 `(request id: …)`，方便用户拿请求 ID 找我们对账。
+- Claude 格式：
+  ```json
+  HTTP 502
+  {"type":"error","error":{"type":"api_error","message":"上游服务暂时不可用，请稍后重试 (request id: 20261125143110335558362826…)"}}
+  ```
+- OpenAI 格式：
+  ```json
+  HTTP 502
+  {"error":{"message":"上游服务暂时不可用，请稍后重试 (request id: 20261125143110335558362826…)","type":"upstream_error","code":"bad_response"}}
+  ```
+- 用户可见的错误日志 content 也是同一句通用文案；拦截次数、漂移值、每次尝试的渠道只在管理员可见的 `admin_info` 和 type=8 拦截日志里。
+- 预扣额度全额退还，用户不扣费。
+
+**可选的错误预设**（前端下拉框 `final_error_preset`，默认 `bad_gateway`；选中后文案可再改，留空则用预设默认文案）。状态码、type、code 由预设固定，**不允许填入任何与签名相关的代码或文字**（保存时校验文案，含「签名 / 漂移 / signature / drift」等词拒绝保存），返回内容中只有预设值 + 文案 + request id。
+
+| # | 预设 key | 名称 | HTTP | Claude 格式 `error.type` | OpenAI 格式 `type` / `code` | 默认文案（中 / 英） | 客户端表现 |
+|---|---|---|---|---|---|---|---|
+| 1 | `overloaded` | 服务繁忙 | Claude 529 / OpenAI 503 | `overloaded_error` | `server_error` / `service_unavailable` | 服务繁忙，请稍后重试 / Overloaded | 与 Anthropic 官方 Overloaded 一致；Claude Code 自动退避重试，最不易引起怀疑 |
+| 2 | `bad_gateway` | 上游不可用（默认） | 502 | `api_error` | `upstream_error` / `bad_response` | 上游服务暂时不可用，请稍后重试 / Upstream service temporarily unavailable, please try again later | SDK 对 5xx 自动重试 |
+| 3 | `service_unavailable` | 服务暂不可用 | 503 | `api_error` | `server_error` / `service_unavailable` | 服务暂时不可用，请稍后重试 / Service temporarily unavailable, please try again later | SDK 自动重试 |
+| 4 | `internal_error` | 服务器内部错误 | 500 | `api_error` | `server_error` / `internal_error` | 服务器内部错误，请稍后重试 / Internal server error, please try again later | SDK 自动重试 |
+| 5 | `gateway_timeout` | 上游超时 | 504 | `api_error` | `upstream_error` / `timeout` | 上游响应超时，请稍后重试 / Upstream request timed out, please try again later | SDK 自动重试；长思考后失败时显得合理 |
+| 6 | `incomplete_response` | 响应不完整 | 502 | `api_error` | `upstream_error` / `bad_response` | 上游返回不完整，请重试 / Incomplete response from upstream, please retry | SDK 自动重试；语义贴近「拿到了但不能用」 |
+| 7 | `rate_limited` | 请求过多（慎用） | 429 | `rate_limit_error` | `rate_limit_error` / `rate_limit_exceeded` | 请求过于频繁，请稍后重试 / Too many requests, please try again later | SDK 会退避重试；**但会让用户以为是自己的额度/频率问题**，并可能触发客户端降速 |
+| 8 | `custom` | 自定义 | 管理员在 500 / 502 / 503 / 504 / 529 中选 | 按状态码自动对应（529→`overloaded_error`，其余→`api_error`） | 按状态码自动对应（同上表） | 管理员填写（必填） | 只开放 5xx，保证客户端自动重试 |
+
+实现要点：
+- 预设表写死在后端代码中（`signature_drift_error_presets.go`），前端从接口读取列表渲染下拉框，新增预设只改后端一处。
+- 默认文案走后端 i18n（zh-CN / zh-TW / en），按请求语言返回；管理员改过的文案原样返回、不翻译。
+- 设置页下拉框旁显示所选预设在 Claude / OpenAI 两种格式下的完整返回示例（只读预览），保存前可以看到用户实际会收到什么。
+- 无论选哪个预设，日志、飞书、管理员详情里记录的仍是真实原因（`signature_time_drift`），只有返回给下游的内容被替换。
+
+不提供的选项：「无可用渠道」等 newapi 现有文案（会暴露分组/渠道配置，且让用户以为是配置问题）；400 / 401 / 403 等 4xx（会让用户以为是自己请求或密钥有问题，且客户端不会自动重试）。
+
+**c) 存储**：签名原文不入库（体积大且可能敏感），只存指纹；如需原文排查，走现有 diagnostic capture。
+
+### 3.7 飞书通知
+
+新增 `service/feishu_notify.go` + 设置 `feishu_notify_setting`：
+
+| 字段 | 说明 |
+|---|---|
+| `enabled` | 总开关 |
+| `webhook_url` | 飞书自定义机器人 webhook，只接受 `https://open.feishu.cn/` 或 `open.larksuite.com` |
+| `secret` | 签名校验密钥（可选）。签名方式：`base64(HmacSHA256(key=timestamp+"\n"+secret, msg=""))`，请求体带 `timestamp`、`sign` |
+| `events` | `signature_drift_intercept`、`signature_drift_final_failure`（预留其他事件） |
+| `rate_limit_per_minute` | 超过后合并为一条汇总消息（「过去 1 分钟又拦截 N 次」），防止刷屏 |
+| `timezone` | 消息里 newapi 时间使用的时区，默认使用服务器时区 |
+
+- 发送走 `protected_fetch_client`（防 SSRF），使用 `gopool.Go` 异步发送，失败重试 2 次，**不阻塞请求**。
+- 消息格式使用 interactive 卡片（降级为 text）：
+
+  ```
+  【签名时间漂移拦截】
+  请求时间(newapi)：2026-11-25 22:31:13.335 (UTC+8)
+  请求 ID：20261125143110335558362826 8d9d6CTh89…
+  漂移偏差：-372.0 s（签名早于请求；阈值 ±120 s）
+  本次尝试漂移：-371.2 s
+  渠道：#140 EVE企业官渠 ｜ 模型：claude-fable-5 ｜ 第 2/4 次尝试
+  处理：已拦截，正在重试
+  ```
+
+  最终失败的消息标题为「【签名时间漂移 · 最终失败】」，列出每次尝试的渠道与漂移，以及失败原因（重试次数耗尽 / 严格会话不允许重试 / 没有可用渠道）。
+- 设置页提供「发送测试消息」按钮（`POST /api/feishu/test`，RootAuth）。
+- 二期可选：在 `dto.NotifyType` 中增加 `feishu`，让用户的额度预警等也能发飞书（复用同一个 sender）。
+
+### 3.8 设置项 `signature_drift_setting`（注册到 `config.GlobalConfig`）
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `enabled` | false | 总开关 |
+| `mode` | `observe` | `observe` 只标记+通知；`enforce` 拦截+重试 |
+| `base_time` | `attempt_start` | `attempt_start` / `request_id` |
+| `max_early_seconds` | 120 | 签名早于基准的允许值 |
+| `max_late_seconds` | 120 | 签名晚于（基准 + 本次耗时）的允许值 |
+| `decoder` | `claude_envelope_v1` | 解析器 |
+| `decode_failure_action` | `pass` | `pass` / `flag` / `block`（解析失败时的处理） |
+| `channel_ids` / `channel_types` / `models` | 空=全部 | 生效范围 |
+| `stream_gate_max_buffer_kb` | 0（不限制） | 单个请求在等签名期间暂存的思考内容上限（不是签名本身的大小）。超过时把已缓存内容完整发给用户、放弃校验并标黄，不丢内容 |
+| `stream_gate_max_wait_seconds` | 0（不启用） | 流式闸门等待上限 |
+| `strict_full_buffer_channel_ids` | 空 | 对这些渠道整段缓冲 |
+
+**以上全部设置项都在前端设置页可改，代码里只有默认值**，保存后即时生效（走现有 `config.GlobalConfig` + options 表，不需要重启）。写入时校验（`controller/option.go` 中的 `ValidateXxx`）：阈值 0 < x ≤ 86400；`stream_gate_max_buffer_kb` 为 0（不限制）或 64 ≤ x ≤ 65536；`stream_gate_max_wait_seconds` 0 ≤ x ≤ 3600；枚举合法。
+
+---
+
+## 4. 前端设计
+
+1. **使用日志 Details 列**（`common-logs-columns.tsx:815`）：当 `isAdmin && other.admin_info.signature_drift` 存在时，在详情文字**左侧**显示 ⚠ 图标：
+   - 红色：本请求发生过拦截并重试（`intercepted > 0`），或最终因此失败。
+   - 黄色：漂移**超出阈值**，但响应**已经发给了用户**，没有拦截。只有三种情况会出现黄色：
+     1. 处于 observe 模式（只标记不拦截）；
+     2. 流式闸门已放行后，交错思考中后续的签名才超出阈值；
+     3. 闸门因缓冲或等待超过上限而提前放行，事后校验才发现超出阈值。
+   - 解析失败（没有 f21 等）不显示叹号，只计数；`decode_failure_action=flag` 时显示灰色。
+   - 悬浮提示：「签名时间漂移：拦截 2 次，最大偏差 -372.0s，阈值 ±120s」。复用 `:127` `quota_saturation` 的实现方式与现有 Tooltip 组件。
+2. **详情弹窗**（`details-dialog.tsx`）：新增「签名校验」区块，列出每次尝试的渠道、签名时间、基准时间、两个漂移值、处理结果。
+3. **筛选**（仅管理员）：
+   - 「所有类型」下拉框新增「签名拦截」（type=8）：只列出被拦截的尝试，可再叠加用户名、渠道 ID、模型、时间范围。
+   - 新增「签名异常」下拉框：`全部 / 有拦截（红）/ 仅标记（黄）`，作用于消费和错误日志，找出最终发给用户、但过程中有过拦截或超阈值的请求（后端按 `other LIKE '%"signature_drift"%'`，二期如有性能问题再加索引列）。
+   - 「请求 ID」输入框（已有）：输入飞书通知里的请求 ID，管理员可以看到这个请求的所有行（各次被拦截的尝试 + 最终的消费/错误日志）；普通用户只能看到最终那一行。
+   - 这几种筛选下，顶部「用量」合计都只统计消费日志，所以筛选「签名拦截」时合计为 0；拦截行的本应消费金额在 P3 的统计卡片中单独汇总。
+4. **设置页**：`system-settings/request-policies/` 新增「签名时间校验」卡片，§3.8 表中每一项都有对应输入框（包括「单请求思考缓存上限」（数字输入框 + KB/MB 单位下拉，默认 0 = 不限制，后端统一按 KB 存储）「累计等待上限（秒，0 = 不启用）」），每项旁边附一句说明；`system-settings/integrations/`（或 operations）新增「飞书通知」卡片，带测试按钮。
+5. 所有新增文案按 `web/AGENTS.md` 补齐 7 个语言文件。
+
+---
+
+## 5. 时序
+
+```
+Client ──req──▶ newapi (request id: 20261125143110335…)
+                  │ PrepareRequestBilling（预扣）
+                  ├─ 尝试1 → 渠道A → 上游响应（闸门缓冲）
+                  │        签名解析 → drift=-372s > 120s ✗
+                  │        丢弃缓冲 / 写 type=8 日志 / 飞书「拦截」
+                  │        DecideRelayRetry → retry(signature_time_drift)
+                  ├─ 尝试2 → 渠道B → drift=+0.8s ✓ → flush → Client
+                  │        结算；consume 日志 admin_info.signature_drift={intercepted:1}
+                  └─ （若尝试次数耗尽）→ 退款 → 通用错误 → 飞书「最终失败」
+```
+
+---
+
+## 6. 测试计划
+
+- `signature_drift` 单测（table-driven，testify）：request id 时间解析、两种基准、正/负漂移边界、多签名取最大值、解析失败的三种处理。
+- `relay/channel/claude/relay_claude_test.go` 扩展：
+  - 非流：异常时不写响应体、返回 `signature_time_drift`；
+  - 流：闸门在拦截时客户端只收到 ping；通过时事件顺序完整；没有 thinking 时立即放行；缓冲超限时放行并标记 unchecked。
+- `service/relay_error_test.go`：新错误码在严格会话、固定渠道、预算耗尽时返回 stop，其他情况返回 retry。
+- 日志：type=8 不出现在 `GetUserLogs`、用户统计、用户导出中；管理员可见。按 AGENTS.md 要求，`model/log.go` 查询的改动需要在 SQLite / MySQL / PostgreSQL（以及 ClickHouse 日志库）上实测。
+- 飞书：签名计算对照官方示例；限流合并逻辑。
+- 前端：⚠ 标记只在 admin 且字段存在时渲染（参考 `__tests__/reject-reason.test.tsx`）。
+
+---
+
+## 7. 分期
+
+| 期 | 内容 |
+|---|---|
+| P0 | 移植脚本解析逻辑为 Go decoder（用脚本输出做对照测试）；调试解析接口 |
+| P1 | 检测 + observe 模式 + admin_info 标记 + 前端 ⚠ + 飞书通知 |
+| P2 | enforce 模式：非流拦截、流式闸门、重试决策、type=8 日志与用户侧过滤 |
+| P3 | 透传路径、Gemini/Responses 签名、渠道拦截率统计（只统计展示，不影响选渠道）、用户级飞书通知 |
+
+## 8. 风险
+
+- **签名格式变更（如 f21 字段号变化或缺失）**：decoder 可插拔 + `decode_failure_action=pass` 兜底 + 解析失败率告警。
+- **时钟偏差**：服务器需要开启 NTP；可设全局偏移校正 `clock_offset_ms`。
+- **流式首字延迟**：闸门会把 thinking 阶段的输出延迟到第一个签名出现；需要在设置页说明，并支持按渠道/模型启用。
+- **成本**：被拦截的尝试我方仍需向上游付费，所以拦截日志里记录了上游 usage，便于对账。

@@ -67,6 +67,9 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 	if types.IsChannelError(err) {
 		return true
 	}
+	if err.GetErrorCode() == types.ErrorCodeSignatureTimeDrift {
+		return false
+	}
 	if types.IsSkipRetryError(err) {
 		return false
 	}

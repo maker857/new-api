@@ -283,14 +283,20 @@ export function CommonLogsFilterBar<TData>(
   const sensitiveInputClass = sensitiveVisible
     ? undefined
     : '[-webkit-text-security:disc]'
+  // Withheld signature-drift attempts are never returned to log owners, so
+  // their type is offered to administrators only.
+  const visibleLogTypes = useMemo(
+    () => LOG_TYPE_FILTERS.filter((type) => isAdmin || !type.adminOnly),
+    [isAdmin]
+  )
   const logTypeItems = useMemo(
     () =>
-      LOG_TYPE_FILTERS.map((type) => ({
+      visibleLogTypes.map((type) => ({
         value: type.value,
         label: t(type.label),
         deprecated: type.deprecated,
       })),
-    [t]
+    [t, visibleLogTypes]
   )
   const selectedLogType = logTypeItems.find((type) => type.value === logType)
   const deprecatedTypeDescription = t(
@@ -407,7 +413,7 @@ export function CommonLogsFilterBar<TData>(
           className='max-w-[calc(100vw-2rem)] min-w-52'
         >
           <SelectGroup>
-            {LOG_TYPE_FILTERS.map((type) => (
+            {visibleLogTypes.map((type) => (
               <SelectItem
                 key={type.value}
                 value={type.value}

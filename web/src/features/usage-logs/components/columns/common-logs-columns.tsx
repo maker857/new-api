@@ -66,6 +66,7 @@ import {
   renderAuditContent,
   renderLogContent,
 } from '../../lib/format'
+import { getSignatureDriftLevel } from '../../lib/signature-drift'
 import {
   isDisplayableLogType,
   isTimingLogType,
@@ -76,6 +77,10 @@ import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
+import {
+  SignatureDriftMarker,
+  SignatureInterceptCost,
+} from '../signature-drift-marker'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
 import { useUsageLogsContext } from '../usage-logs-provider'
 
@@ -780,6 +785,9 @@ export function useCommonLogsColumns(
 
           const quota = row.getValue('quota') as number
           const other = parseLogOther(log.other)
+          if (log.type === 8) {
+            return <SignatureInterceptCost other={other} />
+          }
           return (
             <LogCostDisplay
               quota={quota}
@@ -869,13 +877,19 @@ export function useCommonLogsColumns(
           } else if (log.content) {
             detailPreview = (
               <span className='text-muted-foreground truncate group-hover:underline'>
-                {renderLogContent(other, t) ?? log.content}
+                {log.type === 8
+                  ? t(log.content)
+                  : (renderLogContent(other, t) ?? log.content)}
               </span>
             )
           }
+          const driftLevel = getSignatureDriftLevel(other, isAdmin)
 
           return (
-            <>
+            <div className='flex max-w-[220px] items-center gap-1'>
+              {driftLevel && (
+                <SignatureDriftMarker other={other} level={driftLevel} />
+              )}
               <button
                 type='button'
                 className='group flex max-w-[200px] items-center gap-1 text-left text-xs'
@@ -891,11 +905,11 @@ export function useCommonLogsColumns(
                 open={dialogOpen}
                 onOpenChange={setDialogOpen}
               />
-            </>
+            </div>
           )
         },
         size: 180,
-        maxSize: 200,
+        maxSize: 220,
       }
     )
 

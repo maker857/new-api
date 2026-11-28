@@ -343,8 +343,12 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	var err *types.NewAPIError
+	drift := NewStreamSignatureDrift(c, info, claudeInfo)
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
+		if err == nil && drift != nil {
+			err = drift.AfterEvent(data)
+		}
 		if err != nil {
 			sr.Stop(err)
 		}
@@ -431,6 +435,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 	}
 
+	if driftErr := checkClaudeResponseSignatures(c, info, &claudeResponse, claudeInfo.Usage); driftErr != nil {
+		return driftErr
+	}
 	for i := range claudeResponse.Content {
 		countClaudeContentBlockTools(info, &claudeResponse.Content[i])
 	}

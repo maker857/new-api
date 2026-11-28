@@ -386,76 +386,102 @@ export type BillingSettings = {
   'checkin_setting.max_quota': number
 }
 
-export type OperationsSettings = {
-  DefaultCollapseSidebar: boolean
-  DemoSiteEnabled: boolean
-  SelfUseModeEnabled: boolean
-  QuotaRemindEnabled: boolean
-  QuotaRemindThreshold: string
-  EmailProvider: 'smtp' | 'resend'
-  ResendApiKey: string
-  ResendKeyConfigured: boolean
-  ResendFrom: string
-  SMTPServer: string
-  SMTPPort: string
-  SMTPAccount: string
-  SMTPFrom: string
-  SMTPToken: string
-  SMTPSSLEnabled: boolean
-  SMTPStartTLSEnabled: boolean
-  SMTPInsecureSkipVerify: boolean
-  SMTPForceAuthLogin: boolean
-  WorkerUrl: string
-  WorkerValidKey: string
-  WorkerAllowHttpImageRequestEnabled: boolean
-  LogConsumeEnabled: boolean
-  DiagnosticCaptureEnabled: boolean
-  DiagnosticCaptureMode: string
-  DiagnosticCaptureDir: string
-  DiagnosticCaptureTempRetentionMinutes: number
-  DiagnosticCaptureAutoCleanupEnabled: boolean
-  DiagnosticCaptureMaxStorageBytes: number
-  DiagnosticCaptureCleanupPercent: number
-  DiagnosticCaptureCleanupRateMB: number
-  DiagnosticCaptureMinRetentionMinutes: number
-  DiagnosticCaptureIncompleteTimeoutMinutes: number
-  DiagnosticCaptureReconciliationEnabled: boolean
-  DiagnosticCaptureReconciliationMode: string
-  DiagnosticCaptureReconciliationHour: number
-  DiagnosticCaptureReconciliationMinute: number
-  DiagnosticCaptureReconciliationWeekday: number
-  DiagnosticCaptureReconciliationMonthday: number
-  DiagnosticCaptureMinRetentionHours: number
-  DiagnosticCaptureIncompleteTimeoutHours: number
-  DiagnosticCapturePaths: string
-  ErrorRewriteEnabled: boolean
-  ErrorRewriteSource: string
-  ErrorRewriteRulesJSON: string
-  ErrorRewriteMonitorRulesJSON: string
-  ErrorRewriteMonitorRulesVersion: string
-  ErrorRewriteMonitorLastPullAt: string
-  ErrorRewriteSyncToken: string
-  ErrorRewriteRulesURL: string
-  ErrorRewriteFallbackMessage: string
-  ErrorRewriteRefreshSeconds: number
-  ErrorRewriteRequestTimeoutMS: number
-  ErrorRewriteSQLDriver: string
-  ErrorRewriteSQLQuery: string
-  'log_setting.user_export_enabled': boolean
-  'log_setting.max_range_days': number
-  'performance_setting.disk_cache_enabled': boolean
-  'performance_setting.disk_cache_threshold_mb': number
-  'performance_setting.disk_cache_max_size_mb': number
-  'performance_setting.disk_cache_path': string
-  'performance_setting.monitor_enabled': boolean
-  'performance_setting.monitor_cpu_threshold': number
-  'performance_setting.monitor_memory_threshold': number
-  'performance_setting.monitor_disk_threshold': number
-  'perf_metrics_setting.enabled': boolean
-  'perf_metrics_setting.flush_interval': number
-  'perf_metrics_setting.bucket_time': 'hour' | 'minute' | '5min'
-  'perf_metrics_setting.retention_days': number
+export type SignatureDriftSettings = {
+  'signature_drift_setting.enabled': boolean
+  'signature_drift_setting.mode': string
+  'signature_drift_setting.base_time': string
+  'signature_drift_setting.max_early_seconds': number
+  'signature_drift_setting.max_late_seconds': number
+  'signature_drift_setting.decode_failure_action': string
+  'signature_drift_setting.channel_ids': string
+  'signature_drift_setting.models': string
+  'signature_drift_setting.final_error_message': string
+  'signature_drift_setting.rate_limit_tier': string
+  'signature_drift_setting.rate_limit_tokens_per_minute': string
+  'signature_drift_setting.rate_limit_org_id': string
 }
+
+export type FeishuNotifySettings = {
+  'feishu_notify_setting.enabled': boolean
+  'feishu_notify_setting.notify_intercept': boolean
+  'feishu_notify_setting.notify_final_failure': boolean
+  'feishu_notify_setting.notify_released': boolean
+  'feishu_notify_setting.rate_limit_per_minute': number
+  FeishuWebhookConfigured: boolean
+  FeishuSignSecretConfigured: boolean
+}
+
+export type OperationsSettings = SignatureDriftSettings &
+  FeishuNotifySettings & {
+    DefaultCollapseSidebar: boolean
+    DemoSiteEnabled: boolean
+    SelfUseModeEnabled: boolean
+    QuotaRemindEnabled: boolean
+    QuotaRemindThreshold: string
+    EmailProvider: 'smtp' | 'resend'
+    ResendApiKey: string
+    ResendKeyConfigured: boolean
+    ResendFrom: string
+    SMTPServer: string
+    SMTPPort: string
+    SMTPAccount: string
+    SMTPFrom: string
+    SMTPToken: string
+    SMTPSSLEnabled: boolean
+    SMTPStartTLSEnabled: boolean
+    SMTPInsecureSkipVerify: boolean
+    SMTPForceAuthLogin: boolean
+    WorkerUrl: string
+    WorkerValidKey: string
+    WorkerAllowHttpImageRequestEnabled: boolean
+    LogConsumeEnabled: boolean
+    DiagnosticCaptureEnabled: boolean
+    DiagnosticCaptureMode: string
+    DiagnosticCaptureDir: string
+    DiagnosticCaptureTempRetentionMinutes: number
+    DiagnosticCaptureAutoCleanupEnabled: boolean
+    DiagnosticCaptureMaxStorageBytes: number
+    DiagnosticCaptureCleanupPercent: number
+    DiagnosticCaptureCleanupRateMB: number
+    DiagnosticCaptureMinRetentionMinutes: number
+    DiagnosticCaptureIncompleteTimeoutMinutes: number
+    DiagnosticCaptureReconciliationEnabled: boolean
+    DiagnosticCaptureReconciliationMode: string
+    DiagnosticCaptureReconciliationHour: number
+    DiagnosticCaptureReconciliationMinute: number
+    DiagnosticCaptureReconciliationWeekday: number
+    DiagnosticCaptureReconciliationMonthday: number
+    DiagnosticCaptureMinRetentionHours: number
+    DiagnosticCaptureIncompleteTimeoutHours: number
+    DiagnosticCapturePaths: string
+    ErrorRewriteEnabled: boolean
+    ErrorRewriteSource: string
+    ErrorRewriteRulesJSON: string
+    ErrorRewriteMonitorRulesJSON: string
+    ErrorRewriteMonitorRulesVersion: string
+    ErrorRewriteMonitorLastPullAt: string
+    ErrorRewriteSyncToken: string
+    ErrorRewriteRulesURL: string
+    ErrorRewriteFallbackMessage: string
+    ErrorRewriteRefreshSeconds: number
+    ErrorRewriteRequestTimeoutMS: number
+    ErrorRewriteSQLDriver: string
+    ErrorRewriteSQLQuery: string
+    'log_setting.user_export_enabled': boolean
+    'log_setting.max_range_days': number
+    'performance_setting.disk_cache_enabled': boolean
+    'performance_setting.disk_cache_threshold_mb': number
+    'performance_setting.disk_cache_max_size_mb': number
+    'performance_setting.disk_cache_path': string
+    'performance_setting.monitor_enabled': boolean
+    'performance_setting.monitor_cpu_threshold': number
+    'performance_setting.monitor_memory_threshold': number
+    'performance_setting.monitor_disk_threshold': number
+    'perf_metrics_setting.enabled': boolean
+    'perf_metrics_setting.flush_interval': number
+    'perf_metrics_setting.bucket_time': 'hour' | 'minute' | '5min'
+    'perf_metrics_setting.retention_days': number
+  }
 
 export type SecuritySettings = {
   ModelRequestRateLimitEnabled: boolean

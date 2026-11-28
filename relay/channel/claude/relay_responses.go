@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -82,7 +83,25 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return true
 	}
 
+	drift := NewStreamSignatureDrift(c, info, claudeInfo)
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		if drift != nil {
+			defer func() {
+				if streamErr != nil || sr.IsStopped() {
+					return
+				}
+				if driftErr := drift.AfterEvent(data); driftErr != nil {
+					// End the stream with the Responses-native failure events newapi
+					// sends when Anthropic itself overloads mid-stream, and keep the
+					// relay from appending a second, Chat-style error after them.
+					if failResponsesStream(errors.New("Overloaded")) {
+						c.Set("native_response_committed", true)
+					}
+					streamErr = driftErr
+					sr.Stop(driftErr)
+				}
+			}()
+		}
 		var claudeResponse dto.ClaudeResponse
 		if err := common.UnmarshalJsonStr(data, &claudeResponse); err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal Claude stream event: %s", err.Error()))

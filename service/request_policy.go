@@ -48,8 +48,10 @@ type RequestPolicyState struct {
 	RuleName          string
 	Successful        bool
 	OutcomeRecorded   bool
-	mu                sync.Mutex
-	events            []PolicyEvent
+	// AttemptStartedAt is when the current attempt selected its channel.
+	AttemptStartedAt time.Time
+	mu               sync.Mutex
+	events           []PolicyEvent
 }
 
 func RequestPolicy(c *gin.Context) *RequestPolicyState {
@@ -88,6 +90,7 @@ func (s *RequestPolicyState) Events() []PolicyEvent {
 
 func (s *RequestPolicyState) BeginAttempt(channel *model.Channel, group string) {
 	s.Attempts++
+	s.AttemptStartedAt = time.Now()
 	s.Successful = false
 	s.OutcomeRecorded = false
 	s.SelectedGroup = group
@@ -103,6 +106,8 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 	}
 	source := "upstream"
 	switch {
+	case err.GetErrorCode() == types.ErrorCodeSignatureTimeDrift:
+		source = "signature_check"
 	case types.IsChannelError(err):
 		source = "channel"
 	case err.GetErrorCode() == types.ErrorCodeDoRequestFailed:

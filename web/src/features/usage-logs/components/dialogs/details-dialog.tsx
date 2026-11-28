@@ -38,6 +38,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   Copy,
   Check,
+  FileSearch,
   Download,
   Eye,
   Loader2,
@@ -97,6 +98,7 @@ import {
   renderLogContent,
 } from '../../lib/format'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
+import { getSignatureDriftChecks } from '../../lib/signature-drift'
 import {
   getLogTypeConfig,
   isPerCallBilling,
@@ -107,6 +109,7 @@ import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { DiagnosticCapturePreviewDialog } from './diagnostic-capture-preview-dialog'
 import { DetailRow, DetailSection } from './log-detail-layout'
+import { SignatureDriftDialog } from './signature-drift-dialog'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -541,6 +544,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
       ADMIN_PERMISSION_ACTIONS.CAPTURE_VIEW
     )
   const [capturePreviewOpen, setCapturePreviewOpen] = useState(false)
+  const [signatureOpen, setSignatureOpen] = useState(false)
   const [capturePreviewLoading, setCapturePreviewLoading] = useState(false)
   const [capturePreviewContent, setCapturePreviewContent] = useState('')
   const [capturePreviewSizeBytes, setCapturePreviewSizeBytes] = useState(0)
@@ -549,6 +553,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
   )
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
+  // Only requests whose signatures were checked offer the parsing details.
+  const hasSignatureChecks =
+    props.isAdmin && getSignatureDriftChecks(other).length > 0
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -733,6 +740,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
       onOpenChange={(open) => {
         if (!open) {
           setCapturePreviewOpen(false)
+          setSignatureOpen(false)
         }
         props.onOpenChange(open)
       }}
@@ -759,26 +767,44 @@ export function DetailsDialog(props: DetailsDialogProps) {
       contentHeight='min(72dvh, 720px)'
       bodyClassName='pr-2 sm:pr-4'
       footer={
-        canViewDiagnosticCapture ? (
+        canViewDiagnosticCapture || hasSignatureChecks ? (
           <div className='flex w-full justify-end gap-2'>
-            <Button
-              type='button'
-              variant='outline'
-              className='gap-1.5'
-              onClick={handleCapturePreview}
-              disabled={capturePreviewLoading}
-            >
-              {capturePreviewLoading ? (
-                <Loader2 className='size-4 animate-spin' aria-hidden='true' />
-              ) : (
-                <Eye className='size-4' aria-hidden='true' />
-              )}
-              {t('Preview')}
-            </Button>
-            <Button className='gap-1.5' onClick={handleCaptureDownload}>
-              <Download className='size-4' aria-hidden='true' />
-              {t('Download')}
-            </Button>
+            {hasSignatureChecks && (
+              <Button
+                type='button'
+                variant='outline'
+                className='gap-1.5'
+                onClick={() => setSignatureOpen(true)}
+              >
+                <FileSearch className='size-4' aria-hidden='true' />
+                {t('Signature parsing')}
+              </Button>
+            )}
+            {canViewDiagnosticCapture && (
+              <>
+                <Button
+                  type='button'
+                  variant='outline'
+                  className='gap-1.5'
+                  onClick={handleCapturePreview}
+                  disabled={capturePreviewLoading}
+                >
+                  {capturePreviewLoading ? (
+                    <Loader2
+                      className='size-4 animate-spin'
+                      aria-hidden='true'
+                    />
+                  ) : (
+                    <Eye className='size-4' aria-hidden='true' />
+                  )}
+                  {t('Preview')}
+                </Button>
+                <Button className='gap-1.5' onClick={handleCaptureDownload}>
+                  <Download className='size-4' aria-hidden='true' />
+                  {t('Download')}
+                </Button>
+              </>
+            )}
           </div>
         ) : undefined
       }
@@ -1534,6 +1560,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </div>
         )}
       </div>
+      {hasSignatureChecks && (
+        <SignatureDriftDialog
+          other={other}
+          open={signatureOpen}
+          onOpenChange={setSignatureOpen}
+        />
+      )}
       <DiagnosticCapturePreviewDialog
         open={capturePreviewOpen}
         onOpenChange={setCapturePreviewOpen}

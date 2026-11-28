@@ -88,6 +88,9 @@ const (
 	LogTypeError   = 5
 	LogTypeRefund  = 6
 	LogTypeLogin   = 7
+	// LogTypeSignatureIntercept records an attempt withheld from the client
+	// because its thinking signature time drifted. Only administrators see it.
+	LogTypeSignatureIntercept = 8
 )
 
 func ensureLogRequestId(log *Log) {
@@ -140,7 +143,7 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		order = clickHouseLogOrder("")
 	}
-	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
+	err = LOG_DB.Model(&Log{}).Where("token_id = ? AND type <> ?", tokenId, LogTypeSignatureIntercept).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
 	formatUserLogs(logs, 0)
 	return logs, err
 }
@@ -337,6 +340,51 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	}
 }
 
+// SignatureInterceptLogContent is the fixed content of an intercept log row;
+// the web console translates it.
+const SignatureInterceptLogContent = "Response withheld: thinking signature time drift exceeded the limit"
+
+type RecordSignatureInterceptLogParams struct {
+	ChannelId        int
+	ModelName        string
+	TokenName        string
+	TokenId          int
+	PromptTokens     int
+	CompletionTokens int
+	UseTimeSeconds   int
+	IsStream         bool
+	Group            string
+	Other            *LogOther
+}
+
+// RecordSignatureInterceptLog stores one withheld attempt. It never carries a
+// quota: the user is not charged for it, and user log queries exclude the type.
+func RecordSignatureInterceptLog(c *gin.Context, userId int, params RecordSignatureInterceptLogParams) {
+	log := &Log{
+		UserId:            userId,
+		Username:          c.GetString("username"),
+		CreatedAt:         common.GetTimestamp(),
+		Type:              LogTypeSignatureIntercept,
+		Content:           SignatureInterceptLogContent,
+		PromptTokens:      params.PromptTokens,
+		CompletionTokens:  params.CompletionTokens,
+		TokenName:         params.TokenName,
+		ModelName:         params.ModelName,
+		Quota:             0,
+		ChannelId:         params.ChannelId,
+		TokenId:           params.TokenId,
+		UseTime:           params.UseTimeSeconds,
+		IsStream:          params.IsStream,
+		Group:             params.Group,
+		RequestId:         c.GetString(common.RequestIdKey),
+		UpstreamRequestId: c.GetString(common.UpstreamRequestIdKey),
+		Other:             params.Other.JSONString(),
+	}
+	if err := createLog(log); err != nil {
+		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
+	}
+}
+
 type RecordConsumeLogParams struct {
 	ChannelId        int               `json:"channel_id"`
 	PromptTokens     int               `json:"prompt_tokens"`
@@ -504,6 +552,10 @@ type LogFilter struct {
 	UpstreamRequestId string
 }
 
+// SignatureDriftFlagKey is the admin_info key that marks a log whose request
+// had a thinking signature intercepted or flagged; the console shows a marker.
+const SignatureDriftFlagKey = "signature_drift_flag"
+
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	var err error
 	if f.Type != LogTypeUnknown {
@@ -606,7 +658,7 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 const logSearchCountLimit = 10000
 
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
+	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ? AND logs.type <> ?", userId, LogTypeSignatureIntercept))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -661,7 +713,7 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 // StreamUserLogs is StreamAllLogs for one user's own logs, shaped like the
 // user log list.
 func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*Log) error) error {
-	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ?", userId))
+	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ? AND logs.type <> ?", userId, LogTypeSignatureIntercept))
 	if err != nil {
 		return err
 	}

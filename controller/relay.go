@@ -233,12 +233,20 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
-		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
+		if service.IsSignatureDriftError(newAPIError) {
+			// A withheld attempt gets an administrator-only log instead of the
+			// user-visible error log, and never counts against channel health.
+			service.RecordSignatureDriftAttempt(c, channel.Id, relayInfo, decision.Action != "retry")
+		} else {
+			service.NoteSignatureDriftOtherFailure(c)
+			processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
+		}
 
 		if decision.Action != "retry" {
 			break
 		}
 	}
+	newAPIError = service.FinishSignatureDrift(c, relayInfo, relayFormat, newAPIError)
 
 	useChannel := c.GetStringSlice("use_channel")
 	if len(useChannel) > 1 {

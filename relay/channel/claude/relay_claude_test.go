@@ -1,24 +1,33 @@
 package claude
 
 import (
+	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
 )
 
 func commonPointer[T any](value T) *T {
@@ -618,5 +627,267 @@ func TestClaudeCompactionUsageBilling(t *testing.T) {
 				assert.Equal(t, gjson.Get(delta, "usage.iterations").Raw, gjson.Get(event, "usage.iterations").Raw)
 			}
 		})
+	}
+}
+
+// thinkingSignature encodes a signature whose header field 21 is issuedAt,
+// using the layout read by pkg/sigdrift.
+func thinkingSignature(issuedAt time.Time) string {
+	varint := func(n uint64) []byte {
+		var out []byte
+		for ; n >= 0x80; n >>= 7 {
+			out = append(out, byte(n)|0x80)
+		}
+		return append(out, byte(n))
+	}
+	bytesField := func(number uint64, payload []byte) []byte {
+		out := append(varint(number<<3|2), varint(uint64(len(payload)))...)
+		return append(out, payload...)
+	}
+	header := append(varint(21<<3), varint(uint64(issuedAt.Unix()))...)
+	return base64.StdEncoding.EncodeToString(bytesField(2, bytesField(1, header)))
+}
+
+func claudeThinkingStream(signature string) string {
+	half := len(signature) / 2
+	events := []string{
+		`{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5","usage":{"input_tokens":10,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"let me think"}}`,
+		fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}`, signature[:half]),
+		fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}`, signature[half:]),
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"391"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}`,
+		`{"type":"message_stop"}`,
+	}
+	var body strings.Builder
+	for _, event := range events {
+		body.WriteString("data: " + event + "\n\n")
+	}
+	return body.String()
+}
+
+func withSignatureDriftSetting(t *testing.T, mode string) {
+	t.Helper()
+	setting := operation_setting.GetSignatureDriftSetting()
+	saved := *setting
+	savedTimeout := constant.StreamingTimeout
+	t.Cleanup(func() {
+		*setting = saved
+		constant.StreamingTimeout = savedTimeout
+	})
+	setting.Enabled, setting.Mode = true, mode
+	setting.BaseTime = operation_setting.SignatureDriftBaseAttemptStart
+	setting.MaxEarlySeconds, setting.MaxLateSeconds = 120, 120
+	setting.FinalErrorMessage = ""
+	constant.StreamingTimeout = 30
+}
+
+func newSignatureDriftContext() (*gin.Context, *httptest.ResponseRecorder, *relaycommon.RelayInfo) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Set(common.RequestIdKey, common.NewRequestId())
+	c.Set("channel_id", 7)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: 7}, "default")
+	info := &relaycommon.RelayInfo{
+		RelayFormat:     types.RelayFormatClaude,
+		OriginModelName: "claude-opus-5",
+		StartTime:       time.Now(),
+		ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5"},
+	}
+	return c, recorder, info
+}
+
+// A stream is never held: a drifted signature cuts it off after the thinking
+// already sent, and the cut-off attempt is not retried. Observe mode only flags.
+func TestClaudeStreamSignatureDriftTruncates(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name          string
+		mode          string
+		decodeAction  string
+		signature     func() string
+		wantTruncated bool
+	}{
+		{name: "fresh signature streams to the end", mode: operation_setting.SignatureDriftModeEnforce, signature: func() string { return thinkingSignature(time.Now()) }},
+		{name: "drifted signature cuts the stream", mode: operation_setting.SignatureDriftModeEnforce, signature: func() string { return thinkingSignature(time.Now().Add(-time.Hour)) }, wantTruncated: true},
+		{name: "observe mode streams a drifted signature", mode: operation_setting.SignatureDriftModeObserve, signature: func() string { return thinkingSignature(time.Now().Add(-time.Hour)) }},
+		{name: "undecodable signature passes by default", mode: operation_setting.SignatureDriftModeEnforce, decodeAction: operation_setting.SignatureDriftDecodePass, signature: func() string { return "bm90LWEtc2lnbmF0dXJl" }},
+		{name: "undecodable signature treated as drift", mode: operation_setting.SignatureDriftModeEnforce, decodeAction: operation_setting.SignatureDriftDecodeBlock, signature: func() string { return "bm90LWEtc2lnbmF0dXJl" }, wantTruncated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSignatureDriftSetting(t, tc.mode)
+			if tc.decodeAction != "" {
+				operation_setting.GetSignatureDriftSetting().DecodeFailureAction = tc.decodeAction
+			}
+			c, recorder, info := newSignatureDriftContext()
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(claudeThinkingStream(tc.signature())))}
+
+			_, apiErr := ClaudeStreamHandler(c, resp, info)
+
+			body := recorder.Body.String()
+			assert.Contains(t, body, `"let me think"`, "thinking streams without being held")
+			if !tc.wantTruncated {
+				require.Nil(t, apiErr)
+				assert.Contains(t, body, `"391"`)
+				return
+			}
+			require.NotNil(t, apiErr)
+			assert.Equal(t, types.ErrorCodeSignatureTimeDrift, apiErr.GetErrorCode())
+			assert.True(t, types.IsSkipRetryError(apiErr), "a partly sent stream must not be retried")
+			assert.NotContains(t, body, `"391"`, "the answer after the drifted signature is cut off")
+		})
+	}
+}
+
+// A withheld non-stream response fails with 429 so the ordinary retry rules
+// decide; nothing reaches the client.
+func TestClaudeNonStreamSignatureDriftFailsWith429(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	withSignatureDriftSetting(t, operation_setting.SignatureDriftModeEnforce)
+	c, recorder, info := newSignatureDriftContext()
+	body := fmt.Sprintf(`{"id":"msg_1","type":"message","model":"claude-opus-5","content":[{"type":"thinking","thinking":"x","signature":%q},{"type":"text","text":"391"}],"usage":{"input_tokens":10,"output_tokens":5}}`,
+		thinkingSignature(time.Now().Add(-time.Hour)))
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+
+	_, apiErr := ClaudeHandler(c, resp, info)
+
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCodeSignatureTimeDrift, apiErr.GetErrorCode())
+	assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	assert.False(t, types.IsSkipRetryError(apiErr))
+	assert.Empty(t, recorder.Body.String())
+}
+
+func TestClaudeResponsesStreamSignatureDriftTruncates(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	withSignatureDriftSetting(t, operation_setting.SignatureDriftModeEnforce)
+	c, recorder, info := newSignatureDriftContext()
+	info.RelayFormat = types.RelayFormatOpenAIResponses
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(claudeThinkingStream(thinkingSignature(time.Now().Add(-time.Hour)))))}
+
+	_, apiErr := ClaudeResponsesStreamHandler(c, resp, info)
+
+	require.NotNil(t, apiErr)
+	assert.Equal(t, types.ErrorCodeSignatureTimeDrift, apiErr.GetErrorCode())
+	assert.True(t, types.IsSkipRetryError(apiErr))
+	// The stream ends with the Responses protocol's own failure event, and
+	// the relay must not append a Chat-style error after it.
+	assert.Contains(t, recorder.Body.String(), `"type":"response.failed"`)
+	assert.Contains(t, recorder.Body.String(), `Overloaded`)
+	assert.True(t, c.GetBool("native_response_committed"))
+}
+
+// A stream cut off after content was sent ends with exactly the mid-stream
+// error Anthropic documents; a withheld non-stream response uses the 429 preset.
+func TestSignatureDriftFinalErrorMatchesAnthropic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name       string
+		delivered  bool
+		wantStatus int
+		wantError  types.ClaudeError
+	}{
+		{name: "cut-off stream", delivered: true, wantStatus: 529, wantError: types.ClaudeError{Type: "overloaded_error", Message: "Overloaded"}},
+		{name: "withheld non-stream", delivered: false, wantStatus: http.StatusTooManyRequests, wantError: types.ClaudeError{Type: "rate_limit_error"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSignatureDriftSetting(t, operation_setting.SignatureDriftModeEnforce)
+			logDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			require.NoError(t, err)
+			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
+			previousLogDB, previousErrorLog := model.LOG_DB, constant.ErrorLogEnabled
+			model.LOG_DB, constant.ErrorLogEnabled = logDB, false
+			t.Cleanup(func() { model.LOG_DB, constant.ErrorLogEnabled = previousLogDB, previousErrorLog })
+			c, _, info := newSignatureDriftContext()
+			check, intercept := service.CheckSignatureDrift(c, info, thinkingSignature(time.Now().Add(-time.Hour)), 0, "msg_1")
+			require.True(t, intercept)
+			service.NoteSignatureDriftWithheld(c, nil, "msg_1", tc.delivered)
+			service.RecordSignatureDriftAttempt(c, 7, info, true)
+
+			final := service.FinishSignatureDrift(c, info, types.RelayFormatClaude, service.NewSignatureDriftError(check, tc.delivered))
+
+			require.NotNil(t, final)
+			assert.Equal(t, tc.wantStatus, final.StatusCode)
+			got := final.ToClaudeError()
+			assert.Equal(t, tc.wantError.Type, got.Type)
+			if tc.wantError.Message != "" {
+				assert.Equal(t, tc.wantError.Message, got.Message, "no request id or custom text inside the documented payload")
+			}
+			assert.NotContains(t, strings.ToLower(got.Message), "signature")
+		})
+	}
+}
+
+// Channel types that reuse the Claude handlers (AWS Bedrock, Vertex, Ali, ...)
+// are not checked: the feature covers Anthropic channels only.
+func TestSignatureDriftChecksAnthropicChannelsOnly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	withSignatureDriftSetting(t, operation_setting.SignatureDriftModeEnforce)
+	c, recorder, info := newSignatureDriftContext()
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAws)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(claudeThinkingStream(thinkingSignature(time.Now().Add(-time.Hour)))))}
+
+	_, apiErr := ClaudeStreamHandler(c, resp, info)
+
+	require.Nil(t, apiErr)
+	assert.Contains(t, recorder.Body.String(), `"391"`)
+}
+
+// The withheld non-stream 429 quotes Anthropic's per-model rate-limit text
+// verbatim: the published input-tokens-per-minute value for the tier (Build by
+// default), the model sent upstream and a stable UUID-format org ID per
+// upstream key. It adds no headers of its own.
+func TestSignatureDriftRateLimitMessageMatchesAnthropic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const want = "This request would exceed your organization's rate limit of 5,000,000 input tokens per minute (org: %s, model: claude-sonnet-4-6). For details, refer to: https://platform.claude.com/docs/en/api/rate-limits You can see the response headers for current usage. Reduce the prompt length or the maximum tokens requested, or try again later. View your current limits at https://console.anthropic.com/settings/limits You may also contact sales at https://claude.com/contact-sales to discuss your options for a rate limit increase. (request id: %s)"
+	orgPattern := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	type result struct {
+		message, header string
+	}
+	render := func(t *testing.T, upstream, requested, tier, channelKey string) result {
+		t.Helper()
+		withSignatureDriftSetting(t, operation_setting.SignatureDriftModeEnforce)
+		// Several renders share one test, so each sets its tier explicitly;
+		// an empty tier exercises the unknown-value fallback to Build.
+		operation_setting.GetSignatureDriftSetting().RateLimitTier = tier
+		c, recorder, info := newSignatureDriftContext()
+		c.Set("original_model", requested)
+		info.OriginModelName = requested
+		info.UpstreamModelName = upstream
+		common.SetContextKey(c, constant.ContextKeyChannelKey, channelKey)
+		apiErr := service.SignatureDriftClientError(c, info, types.RelayFormatClaude)
+		require.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+		require.Equal(t, "rate_limit_error", apiErr.ToClaudeError().Type)
+		return result{apiErr.ToClaudeError().Message, recorder.Header().Get("anthropic-ratelimit-input-tokens-limit")}
+	}
+
+	got := render(t, "claude-sonnet-4-6", "my-alias", "", "sk-ant-key-a")
+	org := regexp.MustCompile(`org: ([^,]+),`).FindStringSubmatch(got.message)
+	require.Len(t, org, 2)
+	assert.Regexp(t, orgPattern, org[1])
+	requestID := regexp.MustCompile(`\(request id: ([^)]+)\)$`).FindStringSubmatch(got.message)
+	require.Len(t, requestID, 2)
+	assert.Equal(t, fmt.Sprintf(want, org[1], requestID[1]), got.message)
+	assert.Empty(t, got.header, "no rate-limit headers are invented")
+
+	assert.Contains(t, render(t, "claude-sonnet-4-6", "x", "", "sk-ant-key-a").message, "org: "+org[1]+",", "the same key keeps its org")
+	assert.NotContains(t, render(t, "claude-sonnet-4-6", "x", "", "sk-ant-key-b").message, "org: "+org[1]+",", "another key gets another org")
+	for _, tc := range []struct {
+		upstream, requested, tier, wantLimit, wantModel string
+	}{
+		{"claude-fable-5-2", "x", "", "1,500,000", "claude-fable-5-2"},
+		{"claude-sonnet-4-5-20250929", "x", "start", "2,000,000", "claude-sonnet-4-5-20250929"},
+		{"claude-fable-5", "x", "scale", "4,000,000", "claude-fable-5"},
+		{"Bad Model!", "claude-opus-5", "", "5,000,000", "claude-opus-5"},
+	} {
+		message := render(t, tc.upstream, tc.requested, tc.tier, "k").message
+		assert.Contains(t, message, "rate limit of "+tc.wantLimit+" input tokens per minute", tc.upstream)
+		assert.Contains(t, message, "model: "+tc.wantModel+")", tc.upstream)
 	}
 }

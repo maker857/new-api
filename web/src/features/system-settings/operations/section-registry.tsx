@@ -26,6 +26,9 @@ import { PerformanceSection } from '../maintenance/performance-section'
 import { UpdateCheckerSection } from '../maintenance/update-checker-section'
 import type { OperationsSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { SignatureDecodeTool } from './signature-drift/decode-tool'
+import { FeishuNotifySection } from './signature-drift/feishu-section'
+import { SignatureDriftSection } from './signature-drift/section'
 
 // Log capture (diagnostic request/response files and error rewrite rules) is a
 // model-router feature; log maintenance uses the upstream section.
@@ -193,6 +196,19 @@ const OPERATIONS_SECTIONS = [
     titleKey: 'Log Capture',
     build: (settings: OperationsSettings) =>
       buildDiagnosticCaptureSection(settings),
+  },
+  {
+    id: 'signature-check',
+    titleKey: 'Signature time check',
+    build: (settings: OperationsSettings) => (
+      // One block: cards clip their overflow, so as separate items of the
+      // page's flex column they would shrink to their borders.
+      <div className='flex flex-col gap-4'>
+        <SignatureDriftSection defaultValues={settings} />
+        <SignatureDecodeTool />
+        <FeishuNotifySection defaultValues={settings} />
+      </div>
+    ),
   },
   {
     id: 'performance',

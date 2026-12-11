@@ -143,7 +143,7 @@ export interface SignatureDriftCheck {
 }
 
 export interface OfficialVerifyInfo {
-  verdict: 'genuine' | 'forged' | 'unverified' | string
+  verdict: 'genuine' | 'forged' | 'unverified' | 'pending' | string
   status?: number
   latency_ms?: number
   detail?: string

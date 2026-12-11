@@ -7659,6 +7659,7 @@
     "Use an http, https or socks5 proxy URL": "http、https、socks5 のプロキシ URL を入力してください",
     "Which row applies": "適用される行",
     "Write a test record": "テスト記録を書き込む",
-    "{{count}} keys configured. Typing here replaces them all.": "{{count}} 個のキーが設定済みです。ここに入力するとすべて置き換えます。"
+    "{{count}} keys configured. Typing here replaces them all.": "{{count}} 個のキーが設定済みです。ここに入力するとすべて置き換えます。",
+    "Checking, refresh later": "確認中です。後で更新してください"
   }
 }

@@ -7659,6 +7659,7 @@
     "Use an http, https or socks5 proxy URL": "Укажите URL прокси http, https или socks5",
     "Which row applies": "Какая строка применяется",
     "Write a test record": "Записать тестовую запись",
-    "{{count}} keys configured. Typing here replaces them all.": "Настроено ключей: {{count}}. Ввод здесь заменит их все."
+    "{{count}} keys configured. Typing here replaces them all.": "Настроено ключей: {{count}}. Ввод здесь заменит их все.",
+    "Checking, refresh later": "Идёт проверка, обновите позже"
   }
 }

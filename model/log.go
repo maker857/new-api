@@ -138,6 +138,36 @@ func FormatRootLogs(logs []*Log) {
 	}
 }
 
+// UpdateRequestLogOther rewrites the other field of a request's logs of the
+// given types. mutate receives a row's stored JSON and returns the new JSON,
+// or false to leave the row as it is. It reports how many rows changed and
+// false when this log database cannot be updated: on ClickHouse an update is
+// a table mutation, too heavy to run for each request.
+func UpdateRequestLogOther(requestID string, logTypes []int, mutate func(other string) (string, bool)) (int, bool, error) {
+	if requestID == "" || LOG_DB == nil {
+		return 0, false, nil
+	}
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return 0, false, nil
+	}
+	var rows []Log
+	if err := LOG_DB.Model(&Log{}).Select("id", "other").Where("request_id = ? AND type IN ?", requestID, logTypes).Find(&rows).Error; err != nil {
+		return 0, true, err
+	}
+	updated := 0
+	for _, row := range rows {
+		next, ok := mutate(row.Other)
+		if !ok {
+			continue
+		}
+		if err := LOG_DB.Model(&Log{}).Where("id = ?", row.Id).Update("other", next).Error; err != nil {
+			return updated, true, err
+		}
+		updated++
+	}
+	return updated, true, nil
+}
+
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 	order := "id desc"
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {

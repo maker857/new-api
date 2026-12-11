@@ -7659,6 +7659,7 @@
     "Use an http, https or socks5 proxy URL": "請填寫 http、https 或 socks5 代理位址",
     "Which row applies": "查看命中",
     "Write a test record": "寫入一筆測試記錄",
-    "{{count}} keys configured. Typing here replaces them all.": "已設定 {{count}} 個 Key。在這裡輸入會取代全部已儲存的 Key。"
+    "{{count}} keys configured. Typing here replaces them all.": "已設定 {{count}} 個 Key。在這裡輸入會取代全部已儲存的 Key。",
+    "Checking, refresh later": "校驗中，稍後重新整理查看"
   }
 }

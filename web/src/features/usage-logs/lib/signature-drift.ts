@@ -57,6 +57,8 @@ export function officialVerdictLabel(official: OfficialVerifyInfo): string {
       return 'Genuine'
     case 'forged':
       return 'Forged'
+    case 'pending':
+      return 'Checking, refresh later'
     default:
       return 'Not verified'
   }

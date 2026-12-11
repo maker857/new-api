@@ -44,6 +44,7 @@ const OFFICIAL_VERDICT_LABELS: Record<string, string> = {
   genuine: 'Genuine',
   forged: 'Forged',
   unverified: 'Not verified (inconclusive)',
+  pending: 'Checking, refresh later',
 }
 
 type SignatureDriftDialogProps = {
@@ -159,20 +160,21 @@ function CheckSection(props: { check: SignatureDriftCheck }) {
               mono
             />
           )}
-          {check.official.latency_ms != null && (
-            <DetailRow
-              label={t('Official latency')}
-              value={
-                (check.official.attempts ?? 0) > 1
-                  ? t('{{ms}} ms in {{attempts}} tries', {
-                      ms: check.official.latency_ms,
-                      attempts: check.official.attempts,
-                    })
-                  : `${check.official.latency_ms} ms`
-              }
-              mono
-            />
-          )}
+          {check.official.verdict !== 'pending' &&
+            check.official.latency_ms != null && (
+              <DetailRow
+                label={t('Official latency')}
+                value={
+                  (check.official.attempts ?? 0) > 1
+                    ? t('{{ms}} ms in {{attempts}} tries', {
+                        ms: check.official.latency_ms,
+                        attempts: check.official.attempts,
+                      })
+                    : `${check.official.latency_ms} ms`
+                }
+                mono
+              />
+            )}
           {check.official.cached && (
             <DetailRow label={t('Official')} value={t('Cached result')} />
           )}

@@ -7659,6 +7659,7 @@
     "Use an http, https or socks5 proxy URL": "Utilisez une URL de proxy http, https ou socks5",
     "Which row applies": "Quelle ligne s'applique",
     "Write a test record": "Écrire un enregistrement de test",
-    "{{count}} keys configured. Typing here replaces them all.": "{{count}} clés configurées. Saisir ici les remplace toutes."
+    "{{count}} keys configured. Typing here replaces them all.": "{{count}} clés configurées. Saisir ici les remplace toutes.",
+    "Checking, refresh later": "Vérification en cours, actualisez plus tard"
   }
 }

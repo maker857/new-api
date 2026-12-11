@@ -21,6 +21,9 @@ const (
 	OfficialVerdictGenuine    = "genuine"
 	OfficialVerdictForged     = "forged"
 	OfficialVerdictUnverified = "unverified"
+	// OfficialVerdictPending marks a notify-mode check still running when the
+	// log was written; the log is updated with its verdict.
+	OfficialVerdictPending = "pending"
 )
 
 // OfficialVerifyResult is the outcome of checking one thinking signature with

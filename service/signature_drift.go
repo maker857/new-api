@@ -290,18 +290,30 @@ func CheckSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, signature 
 	// A flagged check is reported once. When its official verdict is still
 	// running, the report waits for it so one message covers both checks.
 	if check.Outcome == SignatureDriftFlagged && pending == nil {
-		notifySignatureFlagged(c, info.OriginModelName, check)
+		notifySignatureFlagged(newSignatureAlertSource(c, info.OriginModelName), check)
 	}
 	return check, intercept
 }
 
+// signatureAlertSource is what an alert needs from the request. It is copied
+// out of the gin context, which must not be used once the request ends.
+type signatureAlertSource struct {
+	requestID   string
+	channelName string
+	modelName   string
+}
+
+func newSignatureAlertSource(c *gin.Context, modelName string) signatureAlertSource {
+	return signatureAlertSource{requestID: c.GetString(common.RequestIdKey), channelName: c.GetString("channel_name"), modelName: modelName}
+}
+
 // notifySignatureFlagged sends the one alert of a check that found a problem
 // but let the response through (notify mode).
-func notifySignatureFlagged(c *gin.Context, modelName string, check SignatureDriftCheck) {
+func notifySignatureFlagged(source signatureAlertSource, check SignatureDriftCheck) {
 	if !operation_setting.GetFeishuNotifySetting().NotifyIntercept {
 		return
 	}
-	NotifyFeishu(SignatureDriftFeishuMessage(c.GetString(common.RequestIdKey), c.GetString("channel_name"), modelName, check,
+	NotifyFeishu(SignatureDriftFeishuMessage(source.requestID, source.channelName, source.modelName, check,
 		signatureAlertTitle(check, "仅提醒"), "仅提醒，响应已正常发给用户"))
 }
 
@@ -328,25 +340,21 @@ func signatureAlertTitle(check SignatureDriftCheck, action string) string {
 	}
 }
 
-// collectPendingOfficialChecks waits for the request's notify-mode official
-// checks and folds their verdicts into the recorded checks. It runs when the
-// log is written, after the client already has its response.
-func collectPendingOfficialChecks(c *gin.Context, state *signatureDriftState) {
-	state.mu.Lock()
-	pending := state.pending
-	state.pending = nil
-	state.mu.Unlock()
-	if len(pending) == 0 {
-		return
-	}
+// signatureDriftLogTypes are the logs of a request that carry its checks.
+var signatureDriftLogTypes = []int{model.LogTypeConsume, model.LogTypeError, model.LogTypeSignatureIntercept}
+
+// finishPendingOfficialChecks waits in the background for the request's
+// notify-mode official checks, which never hold the response. Each verdict is
+// folded into the recorded checks, a forged one is alerted, and the request's
+// logs, written while the checks were running, are updated.
+func finishPendingOfficialChecks(source signatureAlertSource, state *signatureDriftState, pending []pendingOfficialCheck, lastAttempt int) {
 	wait := OfficialCheckMaxWait() + time.Second
-	deadline := time.After(wait)
 	for _, item := range pending {
 		var result OfficialVerifyResult
 		select {
 		case result = <-item.done:
-		case <-deadline:
-			result = OfficialVerifyResult{Verdict: OfficialVerdictUnverified, Detail: "still running when the log was written"}
+		case <-time.After(wait):
+			result = OfficialVerifyResult{Verdict: OfficialVerdictUnverified, Detail: "no answer in time"}
 		}
 		state.mu.Lock()
 		check := &state.checks[item.index]
@@ -362,9 +370,57 @@ func collectPendingOfficialChecks(c *gin.Context, state *signatureDriftState) {
 		snapshot := *check
 		state.mu.Unlock()
 		if snapshot.Outcome == SignatureDriftFlagged {
-			notifySignatureFlagged(c, c.GetString("original_model"), snapshot)
+			notifySignatureFlagged(source, snapshot)
 		}
 	}
+
+	state.mu.Lock()
+	summary, flag := signatureDriftAdminInfo(state, lastAttempt)
+	state.mu.Unlock()
+	// The log is written right after the response; retry briefly in case the
+	// verdict arrived first.
+	for range 5 {
+		updated, supported, err := model.UpdateRequestLogOther(source.requestID, signatureDriftLogTypes, func(other string) (string, bool) {
+			return patchSignatureDriftLogOther(other, summary, flag)
+		})
+		if err != nil {
+			common.SysError(common.LogText("failed to update signature check log: %s", err.Error()))
+			return
+		}
+		if !supported || updated > 0 {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// patchSignatureDriftLogOther replaces the checks and the marker in a stored
+// log. A withheld attempt's own log keeps its marker.
+func patchSignatureDriftLogOther(other string, summary map[string]any, flag string) (string, bool) {
+	stored := map[string]any{}
+	if other != "" {
+		if err := common.UnmarshalJsonStr(other, &stored); err != nil {
+			return "", false
+		}
+	}
+	adminInfo, _ := stored["admin_info"].(map[string]any)
+	if adminInfo == nil {
+		adminInfo = map[string]any{}
+	}
+	adminInfo["signature_drift"] = summary
+	if adminInfo[model.SignatureDriftFlagKey] != "intercept_attempt" {
+		if flag == "" {
+			delete(adminInfo, model.SignatureDriftFlagKey)
+		} else {
+			adminInfo[model.SignatureDriftFlagKey] = flag
+		}
+	}
+	stored["admin_info"] = adminInfo
+	data, err := common.Marshal(stored)
+	if err != nil {
+		return "", false
+	}
+	return string(data), true
 }
 
 // NoteSignatureDriftWithheld keeps the usage of the attempt being stopped so
@@ -673,19 +729,41 @@ func AppendSignatureDriftAdminInfo(c *gin.Context, other *model.LogOther) {
 	if state == nil || other == nil {
 		return
 	}
-	// Collect notify-mode official checks before writing the log.
-	collectPendingOfficialChecks(c, state)
 	lastAttempt := RequestPolicy(c).Attempts
 	state.mu.Lock()
-	defer state.mu.Unlock()
+	// Notify-mode official checks still running are not waited for: the log
+	// shows them as pending and is updated when they finish.
+	pending := state.pending
+	state.pending = nil
+	for _, item := range pending {
+		if state.checks[item.index].Official == nil {
+			state.checks[item.index].Official = &OfficialVerifyResult{Verdict: OfficialVerdictPending}
+		}
+	}
 	if len(state.checks) == 0 {
+		state.mu.Unlock()
 		return
 	}
-	other.SetAdmin("signature_drift", map[string]any{
+	summary, flag := signatureDriftAdminInfo(state, lastAttempt)
+	state.mu.Unlock()
+	other.SetAdmin("signature_drift", summary)
+	if flag != "" {
+		other.SetAdmin(model.SignatureDriftFlagKey, flag)
+	}
+	if len(pending) > 0 {
+		source := newSignatureAlertSource(c, c.GetString("original_model"))
+		gopool.Go(func() { finishPendingOfficialChecks(source, state, pending, lastAttempt) })
+	}
+}
+
+// signatureDriftAdminInfo builds the checks shown in a log and the marker of
+// the attempt the log reports on. The caller holds state.mu.
+func signatureDriftAdminInfo(state *signatureDriftState, lastAttempt int) (map[string]any, string) {
+	summary := map[string]any{
 		"intercepted": state.intercepted,
 		"flagged":     state.flagged,
-		"checks":      state.checks,
-	})
+		"checks":      append([]SignatureDriftCheck(nil), state.checks...),
+	}
 	intercepted, flagged, unverified := false, false, false
 	for _, check := range state.checks {
 		if check.Attempt != lastAttempt {
@@ -697,14 +775,15 @@ func AppendSignatureDriftAdminInfo(c *gin.Context, other *model.LogOther) {
 	}
 	switch {
 	case intercepted:
-		other.SetAdmin(model.SignatureDriftFlagKey, "intercepted")
+		return summary, "intercepted"
 	case flagged:
-		other.SetAdmin(model.SignatureDriftFlagKey, "flagged")
+		return summary, "flagged"
 	case unverified:
 		// The response was let through, but the authenticity check could not
 		// conclude (timeout, unreachable proxy, rejected key).
-		other.SetAdmin(model.SignatureDriftFlagKey, "unverified")
+		return summary, "unverified"
 	}
+	return summary, ""
 }
 
 func formatGatewayTime(t time.Time) string {

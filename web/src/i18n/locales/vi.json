@@ -7659,6 +7659,7 @@
     "Use an http, https or socks5 proxy URL": "Dùng URL proxy http, https hoặc socks5",
     "Which row applies": "Dòng nào được áp dụng",
     "Write a test record": "Ghi bản ghi thử nghiệm",
-    "{{count}} keys configured. Typing here replaces them all.": "Đã cấu hình {{count}} khóa. Nhập ở đây sẽ thay thế toàn bộ."
+    "{{count}} keys configured. Typing here replaces them all.": "Đã cấu hình {{count}} khóa. Nhập ở đây sẽ thay thế toàn bộ.",
+    "Checking, refresh later": "Đang kiểm tra, hãy làm mới sau"
   }
 }

@@ -5,14 +5,22 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func withSignatureDriftSetting(t *testing.T, mutate func(s *operation_setting.SignatureDriftSetting)) {
@@ -289,4 +297,66 @@ func TestVerifySignatureOfficial(t *testing.T) {
 		assert.False(t, results[0].OK)
 		assert.Equal(t, "no official API key configured", results[0].Detail)
 	})
+}
+
+// In notify mode the official check runs beside the response: the check
+// returns before Anthropic answers, the log is written with a pending verdict,
+// and the stored log is updated with the verdict when it arrives.
+func TestNotifyModeOfficialCheckDoesNotHoldTheResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	release := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"Invalid signature in thinking block"}}`))
+	}))
+	defer server.Close()
+	defer close(release)
+	savedURL := officialVerifyBaseURL
+	officialVerifyBaseURL = server.URL
+	t.Cleanup(func() { officialVerifyBaseURL = savedURL })
+	withSignatureDriftSetting(t, func(s *operation_setting.SignatureDriftSetting) {
+		s.Enabled, s.OfficialAPIKey, s.OfficialProxy = true, "sk-notify", ""
+		s.OfficialTimeoutMs, s.OfficialRetryTimes = 5000, 0
+		s.ChannelPolicies = []operation_setting.ChannelPolicy{{
+			Name: "p", Enabled: true, ChannelIDs: []int{7},
+			Others: operation_setting.PolicyCustomerRow{DriftMode: "off", VerifyMode: "notify"},
+		}}
+	})
+	previousLogDB := model.LOG_DB
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "logs.db")), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	model.LOG_DB = db
+	t.Cleanup(func() { model.LOG_DB = previousLogDB })
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Set(common.RequestIdKey, "req-notify-1")
+	c.Set("channel_id", 7)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+	RequestPolicy(c).BeginAttempt(&model.Channel{Id: 7}, "default")
+	info := &relaycommon.RelayInfo{OriginModelName: "claude-opus-5", StartTime: time.Now(),
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5"}}
+
+	started := time.Now()
+	_, intercept := CheckSignatureDrift(c, info, "c2lnbmF0dXJl", 0, "msg_1")
+	other := model.NewLogOther()
+	AppendSignatureDriftAdminInfo(c, other)
+	assert.False(t, intercept)
+	assert.Less(t, time.Since(started), time.Second, "the response did not wait for Anthropic")
+	assert.Contains(t, other.JSONString(), `"verdict":"pending"`)
+	require.NoError(t, db.Create(&model.Log{Type: model.LogTypeConsume, RequestId: "req-notify-1", Other: other.JSONString()}).Error)
+
+	release <- struct{}{}
+	require.Eventually(t, func() bool {
+		var stored model.Log
+		return db.Where("request_id = ?", "req-notify-1").First(&stored).Error == nil &&
+			strings.Contains(stored.Other, `"verdict":"forged"`) &&
+			strings.Contains(stored.Other, `"signature_drift_flag":"flagged"`)
+	}, 5*time.Second, 50*time.Millisecond, "the stored log gets the verdict when it arrives")
 }

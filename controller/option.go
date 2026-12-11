@@ -113,6 +113,10 @@ func GetOptions(c *gin.Context) {
 		Key: "FeishuWebhookConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["feishu_notify_setting.webhook_secret"]) != ""),
 	}, &model.Option{
 		Key: "FeishuSignSecretConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["feishu_notify_setting.sign_secret"]) != ""),
+	}, &model.Option{
+		Key: "SignatureOfficialApiKeyCount", Value: strconv.Itoa(len(operation_setting.GetSignatureDriftSetting().OfficialAPIKeys())),
+	}, &model.Option{
+		Key: "SignatureOfficialApiKeyLast4", Value: signatureOfficialKeyLast4JSON(),
 	})
 	common.OptionMapRWMutex.Unlock()
 	// Display the same effective expressions used by pricing and settlement,

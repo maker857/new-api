@@ -199,7 +199,7 @@ const OPERATIONS_SECTIONS = [
   },
   {
     id: 'signature-check',
-    titleKey: 'Signature time check',
+    titleKey: 'Signature check',
     build: (settings: OperationsSettings) => (
       // One block: cards clip their overflow, so as separate items of the
       // page's flex column they would shrink to their borders.

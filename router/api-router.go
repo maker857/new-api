@@ -219,6 +219,7 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.PATCH("/request_policy", controller.UpdateRequestPolicy)
 			optionRoute.GET("/signature_drift/presets", controller.GetSignatureDriftPresets)
 			optionRoute.POST("/signature_drift/decode", controller.DecodeSignatureDrift)
+			optionRoute.POST("/signature_drift/official_test", controller.TestSignatureOfficialKeys)
 			optionRoute.POST("/feishu/test", controller.TestFeishuNotify)
 			optionRoute.PUT("/", controller.UpdateOption)
 			optionRoute.PUT("/passkey/domains", controller.UpdatePasskeyDomains)

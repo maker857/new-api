@@ -19,6 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import * as z from 'zod'
 
 import type { SignatureDriftSettings } from '../../types'
+import {
+  channelPolicySchema,
+  findPolicyConflict,
+  legacyChannelPolicy,
+  parseChannelPolicies,
+} from './policies'
 
 const PREFIX = 'signature_drift_setting.'
 
@@ -76,20 +82,35 @@ export function createSignatureDriftSchema(t: (key: string) => string) {
   const seconds = z.number().int().min(1).max(86400)
   return z.object({
     enabled: z.boolean(),
-    mode: z.enum(['observe', 'enforce']),
     base_time: z.enum(['attempt_start', 'request_id']),
     max_early_seconds: seconds,
     early_unlimited: z.boolean(),
     max_late_seconds: seconds,
     late_unlimited: z.boolean(),
     decode_failure_action: z.enum(['pass', 'flag', 'block']),
-    channel_ids: z
+    channel_policies: z
+      .array(channelPolicySchema)
+      .superRefine((policies, ctx) => {
+        const conflict = findPolicyConflict(policies)
+        if (!conflict) return
+        ctx.addIssue({
+          code: 'custom',
+          message: t(conflict.key).replaceAll(
+            /\{\{(\w+)\}\}/g,
+            (_, name: string) => String(conflict.values[name] ?? '')
+          ),
+        })
+      }),
+    official_api_key: z.string().max(20000),
+    official_proxy: z
       .string()
-      .regex(
-        /^\s*(\d+\s*(,\s*\d+\s*)*)?$/,
-        t('Use comma-separated channel IDs')
+      .trim()
+      .refine(
+        (value) => value === '' || /^(https?|socks5):\/\/\S+$/.test(value),
+        t('Use an http, https or socks5 proxy URL')
       ),
-    models: z.string(),
+    official_timeout_ms: z.number().int().min(500).max(15000),
+    official_retry_times: z.number().int().min(0).max(5),
     rate_limit_tier: z.enum(['start', 'build', 'scale']),
     rate_limit_tokens_per_minute: z
       .string()
@@ -127,7 +148,6 @@ export function toSignatureDriftFormValues(
   )
   return {
     enabled: Boolean(settings[`${PREFIX}enabled`]),
-    mode: settings[`${PREFIX}mode`] === 'enforce' ? 'enforce' : 'observe',
     base_time:
       settings[`${PREFIX}base_time`] === 'request_id'
         ? 'request_id'
@@ -140,8 +160,24 @@ export function toSignatureDriftFormValues(
       (['pass', 'flag', 'block'] as const).find(
         (value) => value === settings[`${PREFIX}decode_failure_action`]
       ) ?? 'pass',
-    channel_ids: String(settings[`${PREFIX}channel_ids`] ?? ''),
-    models: String(settings[`${PREFIX}models`] ?? ''),
+    // Never saved: the legacy mode / channel / model fields are in effect.
+    channel_policies: parseChannelPolicies(
+      String(settings[`${PREFIX}channel_policies`] ?? 'null')
+    ) ?? [
+      legacyChannelPolicy(
+        String(settings[`${PREFIX}mode`] ?? 'observe'),
+        String(settings[`${PREFIX}channel_ids`] ?? ''),
+        String(settings[`${PREFIX}models`] ?? '')
+      ),
+    ],
+    official_api_key: '',
+    official_proxy: String(settings[`${PREFIX}official_proxy`] ?? ''),
+    official_timeout_ms: Number(
+      settings[`${PREFIX}official_timeout_ms`] || 5000
+    ),
+    official_retry_times: Number(
+      settings[`${PREFIX}official_retry_times`] ?? 1
+    ),
     final_error_message: String(settings[`${PREFIX}final_error_message`] ?? ''),
     rate_limit_tier:
       (['start', 'build', 'scale'] as const).find(
@@ -158,9 +194,8 @@ export function toSignatureDriftFormValues(
 export function toSignatureDriftOptions(
   values: SignatureDriftFormValues
 ): Record<string, string> {
-  return {
+  const options: Record<string, string> = {
     [`${PREFIX}enabled`]: String(values.enabled),
-    [`${PREFIX}mode`]: values.mode,
     [`${PREFIX}base_time`]: values.base_time,
     [`${PREFIX}max_early_seconds`]: String(
       values.early_unlimited ? 0 : values.max_early_seconds
@@ -169,18 +204,35 @@ export function toSignatureDriftOptions(
       values.late_unlimited ? 0 : values.max_late_seconds
     ),
     [`${PREFIX}decode_failure_action`]: values.decode_failure_action,
-    [`${PREFIX}channel_ids`]: values.channel_ids.replaceAll(/\s+/g, ''),
-    [`${PREFIX}models`]: values.models
-      .split(',')
-      .map((model) => model.trim())
-      .filter(Boolean)
-      .join(','),
+    [`${PREFIX}channel_policies`]: JSON.stringify(
+      values.channel_policies.map((policy) => ({
+        ...policy,
+        name: policy.name.trim(),
+        channel_ids: policy.all_channels ? [] : policy.channel_ids,
+        models: policy.models.map((model) => model.trim()).filter(Boolean),
+        others: { ...policy.others, user_ids: [] },
+      }))
+    ),
+    [`${PREFIX}official_proxy`]: values.official_proxy.trim(),
+    [`${PREFIX}official_timeout_ms`]: String(values.official_timeout_ms),
+    [`${PREFIX}official_retry_times`]: String(
+      values.official_retry_times
+    ),
     [`${PREFIX}final_error_message`]: values.final_error_message.trim(),
     [`${PREFIX}rate_limit_tier`]: values.rate_limit_tier,
     [`${PREFIX}rate_limit_tokens_per_minute`]:
       values.rate_limit_tokens_per_minute.trim() || '{}',
     [`${PREFIX}rate_limit_org_id`]: values.rate_limit_org_id.trim(),
   }
+  // Keys are write-only: an empty field keeps the saved keys.
+  const keys = values.official_api_key
+    .split('\n')
+    .map((key) => key.trim())
+    .filter(Boolean)
+  if (keys.length > 0) {
+    options[`${PREFIX}official_api_key`] = keys.join('\n')
+  }
+  return options
 }
 
 const SAMPLE_REQUEST_ID = '20261125143110335558362826…'

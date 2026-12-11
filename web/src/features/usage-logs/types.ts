@@ -138,6 +138,17 @@ export interface SignatureDriftCheck {
   signature_length?: number
   fingerprint: string
   upstream_message_id?: string
+  // Anthropic's count_tokens verdict; absent when that check is off.
+  official?: OfficialVerifyInfo
+}
+
+export interface OfficialVerifyInfo {
+  verdict: 'genuine' | 'forged' | 'unverified' | string
+  status?: number
+  latency_ms?: number
+  detail?: string
+  attempts?: number
+  cached?: boolean
 }
 
 export interface SignatureDriftSummary {
@@ -180,7 +191,12 @@ export interface LogOtherData {
     reject_reason?: string
     // Thinking signature time checks of this request (admin only).
     signature_drift?: SignatureDriftSummary
-    signature_drift_flag?: 'intercepted' | 'flagged' | 'intercept_attempt'
+    signature_drift_flag?:
+      | 'intercepted'
+      | 'flagged'
+      | 'intercept_attempt'
+      | 'unverified'
+      | string
     // Set on a withheld attempt (type=8).
     signature_intercept?: {
       check: SignatureDriftCheck
@@ -188,6 +204,8 @@ export interface LogOtherData {
       final: boolean
       // The stream had partly reached the client and was cut off.
       stream_truncated?: boolean
+      // Written by the settings page test, not by live traffic.
+      simulated?: boolean
       upstream_usage?: {
         prompt_tokens: number
         completion_tokens: number

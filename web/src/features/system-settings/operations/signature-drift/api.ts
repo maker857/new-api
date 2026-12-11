@@ -57,7 +57,46 @@ export async function decodeSignature(signature: string, requestId: string) {
   return requireServerSuccess(response.data).data
 }
 
-export async function testFeishuNotify() {
-  const response = await api.post<Response<unknown>>('/api/option/feishu/test')
+/** Sends the sample intercept alert of one check kind. */
+export async function testFeishuNotify(kind: 'time' | 'official') {
+  const response = await api.post<Response<unknown>>('/api/option/feishu/test', {
+    kind,
+  })
   return requireServerSuccess(response.data)
+}
+
+export type OfficialKeyTestResult = {
+  last4: string
+  ok: boolean
+  status?: number
+  latency_ms: number
+  detail?: string
+}
+
+/**
+ * Sends the minimal count_tokens request the remote precheck uses with each
+ * key, proving key, proxy and network work. Typed keys and proxy are tested
+ * before saving; no keys means the saved ones.
+ */
+export async function testOfficialKeys(params: {
+  model: string
+  keys: string[]
+  proxy: string
+}) {
+  const response = await api.post<
+    Response<{ results: OfficialKeyTestResult[] }>
+  >('/api/option/signature_drift/official_test', params)
+  return requireServerSuccess(response.data).data.results
+}
+
+/** Parses the saved keys' last four characters shown for reconciliation. */
+export function parseKeyLast4(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw || '[]')
+    return Array.isArray(parsed)
+      ? parsed.filter((value): value is string => typeof value === 'string')
+      : []
+  } catch {
+    return []
+  }
 }

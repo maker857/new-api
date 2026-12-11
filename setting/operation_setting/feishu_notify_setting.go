@@ -17,8 +17,6 @@ type FeishuNotifySetting struct {
 	WebhookSecret      string `json:"webhook_secret"`
 	SignSecret         string `json:"sign_secret"`
 	NotifyIntercept    bool   `json:"notify_intercept"`
-	NotifyFinalFailure bool   `json:"notify_final_failure"`
-	NotifyReleased     bool   `json:"notify_released"`
 	RateLimitPerMinute int    `json:"rate_limit_per_minute"`
 }
 
@@ -26,8 +24,6 @@ const FeishuNotifyOptionPrefix = "feishu_notify_setting."
 
 var feishuNotifySetting = FeishuNotifySetting{
 	NotifyIntercept:    true,
-	NotifyFinalFailure: true,
-	NotifyReleased:     true,
 	RateLimitPerMinute: 20,
 }
 
@@ -47,7 +43,7 @@ func ValidateFeishuNotifyOption(key, value string) error {
 	}
 	value = strings.TrimSpace(value)
 	switch field {
-	case "enabled", "notify_intercept", "notify_final_failure", "notify_released":
+	case "enabled", "notify_intercept":
 		if _, err := strconv.ParseBool(value); err != nil {
 			return fmt.Errorf("invalid boolean: %s", key)
 		}

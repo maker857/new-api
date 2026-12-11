@@ -1,14 +1,21 @@
 package controller
 
 import (
+	"maps"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
+// signatureOfficialKeyOption holds Anthropic API keys; it is never returned.
+const signatureOfficialKeyOption = operation_setting.SignatureDriftOptionPrefix + "official_api_key"
+
 func GetRequestPolicy(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"options": model.CurrentRequestPolicy().Options}})
+	options := maps.Clone(model.CurrentRequestPolicy().Options)
+	delete(options, signatureOfficialKeyOption)
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"options": options}})
 }
 
 func UpdateRequestPolicy(c *gin.Context) {

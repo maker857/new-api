@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 )
 
@@ -60,11 +62,26 @@ type SignatureDriftCheck struct {
 	SignatureBytes int     `json:"signature_length"`
 	Fingerprint    string  `json:"fingerprint"`
 	MessageID      string  `json:"upstream_message_id,omitempty"`
+	// Channel policy that decided how this signature is checked.
+	PolicyName  string `json:"policy_name,omitempty"`
+	CustomerRow string `json:"customer_row,omitempty"`
+	DriftMode   string `json:"drift_mode,omitempty"`
+	VerifyMode  string `json:"verify_mode,omitempty"`
+	// Official is the count_tokens verdict; nil when that check is off.
+	Official *OfficialVerifyResult `json:"official,omitempty"`
+}
+
+// pendingOfficialCheck is a notify-mode official check still running; its
+// result is folded into checks[index] before the log is written.
+type pendingOfficialCheck struct {
+	index int
+	done  chan OfficialVerifyResult
 }
 
 type signatureDriftState struct {
 	mu                     sync.Mutex
 	checks                 []SignatureDriftCheck
+	pending                []pendingOfficialCheck
 	intercepted            int
 	flagged                int
 	lastAttemptIntercepted bool
@@ -90,18 +107,33 @@ func getSignatureDriftState(c *gin.Context, create bool) *signatureDriftState {
 	return state
 }
 
-// SignatureDriftActive reports whether signatures of the current attempt are
-// checked. Only Anthropic channels are checked: other channel types that reuse
-// the Claude response handlers (AWS Bedrock, Vertex, Ali, DeepSeek, MiniMax,
+// signatureCheckMatch resolves the channel policy row for the current attempt.
+// Only Anthropic channels are checked: other channel types that reuse the
+// Claude response handlers (AWS Bedrock, Vertex, Ali, DeepSeek, MiniMax,
 // custom) are left alone.
-func SignatureDriftActive(c *gin.Context, info *relaycommon.RelayInfo) bool {
+func signatureCheckMatch(c *gin.Context, info *relaycommon.RelayInfo) (operation_setting.PolicyMatch, bool) {
 	if c == nil || info == nil {
-		return false
+		return operation_setting.PolicyMatch{}, false
 	}
 	if common.GetContextKeyInt(c, constant.ContextKeyChannelType) != constant.ChannelTypeAnthropic {
-		return false
+		return operation_setting.PolicyMatch{}, false
 	}
-	return operation_setting.GetSignatureDriftSetting().AppliesTo(c.GetInt("channel_id"), info.OriginModelName)
+	return operation_setting.GetSignatureDriftSetting().Resolve(c.GetInt("channel_id"), c.GetInt("id"), info.OriginModelName)
+}
+
+// SignatureDriftActive reports whether signatures of the current attempt are
+// checked at all (time check, official check, or both).
+func SignatureDriftActive(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	_, ok := signatureCheckMatch(c, info)
+	return ok
+}
+
+// SignatureCheckCanIntercept reports whether either check of the current
+// attempt may stop the response, so a stream must hold signature events until
+// they are checked. With both checks in notify mode nothing is held.
+func SignatureCheckCanIntercept(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	match, ok := signatureCheckMatch(c, info)
+	return ok && (match.DriftMode == operation_setting.SignatureDriftPolicyModeEnforce || match.VerifyMode == operation_setting.SignatureDriftPolicyModeEnforce)
 }
 
 func signatureFingerprint(signature string) string {
@@ -126,10 +158,15 @@ func signatureDriftBaseTimes(c *gin.Context, info *relaycommon.RelayInfo) (reque
 }
 
 // CheckSignatureDrift checks one complete thinking signature and records the
-// result. It reports whether the attempt must be stopped: a violation in
-// intercept mode. In observe mode a violation is only flagged.
+// result. The channel policy row decides which checks run and how: the time
+// check compares the issue time with the request; the official check asks
+// Anthropic whether the signature is genuine. It reports whether the attempt
+// must be stopped: a failed check whose mode is enforce. A failed check in
+// notify mode is only flagged; a notify-mode official check runs in the
+// background and is folded in before the log is written.
 func CheckSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, signature string, block int, messageID string) (SignatureDriftCheck, bool) {
 	setting := operation_setting.GetSignatureDriftSetting()
+	match, _ := signatureCheckMatch(c, info)
 	now := time.Now()
 	requestTime, attemptTime := signatureDriftBaseTimes(c, info)
 	base := attemptTime
@@ -148,6 +185,10 @@ func CheckSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, signature 
 		MaxLateSeconds:  setting.MaxLateSeconds,
 		Fingerprint:     signatureFingerprint(signature),
 		MessageID:       messageID,
+		PolicyName:      match.PolicyName,
+		CustomerRow:     match.CustomerDesc,
+		DriftMode:       match.DriftMode,
+		VerifyMode:      match.VerifyMode,
 	}
 	header, err := sigdrift.Decode(signature)
 	check.SignatureBytes = len(signature)
@@ -162,8 +203,14 @@ func CheckSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, signature 
 	}
 	check.Identity = header.Identity
 
+	driftOn := match.DriftMode == operation_setting.SignatureDriftPolicyModeNotify || match.DriftMode == operation_setting.SignatureDriftPolicyModeEnforce
 	violation, flag := false, false
-	if err != nil {
+	switch {
+	case !driftOn:
+		if err == nil {
+			check.SigTime = header.IssuedAt.Unix()
+		}
+	case err != nil:
 		check.Reason = err.Error()
 		switch setting.DecodeFailureAction {
 		case operation_setting.SignatureDriftDecodeBlock:
@@ -171,7 +218,7 @@ func CheckSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, signature 
 		case operation_setting.SignatureDriftDecodeFlag:
 			flag = true
 		}
-	} else {
+	default:
 		check.SigTime = header.IssuedAt.Unix()
 		driftRequest := header.IssuedAt.Sub(requestTime).Milliseconds()
 		driftAttempt := header.IssuedAt.Sub(attemptTime).Milliseconds()
@@ -181,13 +228,46 @@ func CheckSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, signature 
 			violation, check.Reason = true, direction
 		}
 	}
-	intercept := violation && setting.Mode == operation_setting.SignatureDriftModeEnforce
+	intercept := violation && match.DriftMode == operation_setting.SignatureDriftPolicyModeEnforce
+
+	modelName := info.UpstreamModelName
+	if modelName == "" {
+		modelName = info.OriginModelName
+	}
+	var pending chan OfficialVerifyResult
+	// A time violation that already withholds the attempt needs no official
+	// request, so the client does not wait for a verdict it cannot use.
+	if !intercept {
+		switch match.VerifyMode {
+		case operation_setting.SignatureDriftPolicyModeEnforce:
+			ctx := context.Background()
+			if c.Request != nil {
+				ctx = c.Request.Context()
+			}
+			result := VerifySignatureOfficial(ctx, modelName, signature)
+			check.Official = &result
+			if result.Verdict == OfficialVerdictForged {
+				intercept = true
+				if !violation {
+					check.Reason = OfficialVerdictForged
+				}
+			} else if result.Verdict == OfficialVerdictUnverified {
+				logger.LogWarn(c, common.LogText("official signature check unverified: %s", result.Detail))
+			}
+		case operation_setting.SignatureDriftPolicyModeNotify:
+			pending = make(chan OfficialVerifyResult, 1)
+			gopool.Go(func() {
+				pending <- VerifySignatureOfficial(context.Background(), modelName, signature)
+			})
+		}
+	}
+
 	switch {
 	case intercept:
 		check.Outcome = SignatureDriftIntercepted
 	case violation || flag:
 		check.Outcome = SignatureDriftFlagged
-	case err != nil:
+	case driftOn && err != nil:
 		check.Outcome = SignatureDriftDecodeFailed
 	default:
 		check.Outcome = SignatureDriftPassed
@@ -196,6 +276,9 @@ func CheckSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, signature 
 	state := getSignatureDriftState(c, true)
 	state.mu.Lock()
 	state.checks = append(state.checks, check)
+	if pending != nil {
+		state.pending = append(state.pending, pendingOfficialCheck{index: len(state.checks) - 1, done: pending})
+	}
 	switch check.Outcome {
 	case SignatureDriftIntercepted:
 		state.intercepted++
@@ -204,10 +287,84 @@ func CheckSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, signature 
 	}
 	state.mu.Unlock()
 
-	if check.Outcome == SignatureDriftFlagged && operation_setting.GetFeishuNotifySetting().NotifyReleased {
-		NotifyFeishu(signatureDriftFeishuMessage(c, info, check, "【签名时间漂移 · 已标记】", "超出阈值，仅观察模式，响应已正常发给用户"))
+	// A flagged check is reported once. When its official verdict is still
+	// running, the report waits for it so one message covers both checks.
+	if check.Outcome == SignatureDriftFlagged && pending == nil {
+		notifySignatureFlagged(c, info.OriginModelName, check)
 	}
 	return check, intercept
+}
+
+// notifySignatureFlagged sends the one alert of a check that found a problem
+// but let the response through (notify mode).
+func notifySignatureFlagged(c *gin.Context, modelName string, check SignatureDriftCheck) {
+	if !operation_setting.GetFeishuNotifySetting().NotifyIntercept {
+		return
+	}
+	NotifyFeishu(SignatureDriftFeishuMessage(c.GetString(common.RequestIdKey), c.GetString("channel_name"), modelName, check,
+		signatureAlertTitle(check, "仅提醒"), "仅提醒，响应已正常发给用户"))
+}
+
+// signatureTimeProblem is a time check that failed: drift beyond the limit
+// or, when configured to count, a signature whose time cannot be read.
+func signatureTimeProblem(check SignatureDriftCheck) bool {
+	return check.Reason != "" && check.Reason != OfficialVerdictForged
+}
+
+func signatureForged(check SignatureDriftCheck) bool {
+	return check.Official != nil && check.Official.Verdict == OfficialVerdictForged
+}
+
+// signatureAlertTitle names which checks found the problem.
+func signatureAlertTitle(check SignatureDriftCheck, action string) string {
+	timeProblem, forged := signatureTimeProblem(check), signatureForged(check)
+	switch {
+	case timeProblem && forged:
+		return "【签名时间漂移 + 签名真伪 · " + action + "】"
+	case forged:
+		return "【签名真伪 · " + action + "】"
+	default:
+		return "【签名时间漂移 · " + action + "】"
+	}
+}
+
+// collectPendingOfficialChecks waits for the request's notify-mode official
+// checks and folds their verdicts into the recorded checks. It runs when the
+// log is written, after the client already has its response.
+func collectPendingOfficialChecks(c *gin.Context, state *signatureDriftState) {
+	state.mu.Lock()
+	pending := state.pending
+	state.pending = nil
+	state.mu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+	wait := OfficialCheckMaxWait() + time.Second
+	deadline := time.After(wait)
+	for _, item := range pending {
+		var result OfficialVerifyResult
+		select {
+		case result = <-item.done:
+		case <-deadline:
+			result = OfficialVerifyResult{Verdict: OfficialVerdictUnverified, Detail: "still running when the log was written"}
+		}
+		state.mu.Lock()
+		check := &state.checks[item.index]
+		check.Official = &result
+		forged := result.Verdict == OfficialVerdictForged
+		if forged && check.Outcome == SignatureDriftPassed {
+			check.Outcome = SignatureDriftFlagged
+			state.flagged++
+		}
+		if forged && check.Reason == "" {
+			check.Reason = OfficialVerdictForged
+		}
+		snapshot := *check
+		state.mu.Unlock()
+		if snapshot.Outcome == SignatureDriftFlagged {
+			notifySignatureFlagged(c, c.GetString("original_model"), snapshot)
+		}
+	}
 }
 
 // NoteSignatureDriftWithheld keeps the usage of the attempt being stopped so
@@ -344,7 +501,12 @@ func RecordSignatureDriftAttempt(c *gin.Context, channelID int, relayInfo *relay
 		case final:
 			handling = "已拦截，不再重试"
 		}
-		NotifyFeishu(signatureDriftFeishuMessage(c, relayInfo, check, "【签名时间漂移 · 拦截】", handling))
+		title := signatureAlertTitle(check, "已拦截")
+		modelName := ""
+		if relayInfo != nil {
+			modelName = relayInfo.OriginModelName
+		}
+		NotifyFeishu(SignatureDriftFeishuMessage(c.GetString(common.RequestIdKey), c.GetString("channel_name"), modelName, check, title, handling))
 	}
 }
 
@@ -369,7 +531,6 @@ func FinishSignatureDrift(c *gin.Context, relayInfo *relaycommon.RelayInfo, form
 	}
 	state.mu.Lock()
 	lastIntercepted, intercepted := state.lastAttemptIntercepted, state.intercepted
-	checks := append([]SignatureDriftCheck(nil), state.checks...)
 	state.mu.Unlock()
 	if !lastIntercepted || intercepted == 0 {
 		return apiErr
@@ -393,10 +554,41 @@ func FinishSignatureDrift(c *gin.Context, relayInfo *relaycommon.RelayInfo, form
 		model.RecordErrorLog(c, c.GetInt("id"), c.GetInt("channel_id"), c.GetString("original_model"), c.GetString("token_name"),
 			clientErr.MaskSensitiveErrorWithStatusCode(), c.GetInt("token_id"), int(time.Since(startTime).Seconds()), common.GetContextKeyBool(c, constant.ContextKeyIsStream), c.GetString("group"), other)
 	}
-	if operation_setting.GetFeishuNotifySetting().NotifyFinalFailure {
-		NotifyFeishu(signatureDriftFinalFeishuMessage(c, relayInfo, checks, apiErr))
-	}
 	return clientErr
+}
+
+// SignatureDriftFeishuSample renders an intercept alert with sample values so
+// the settings test button shows what each kind of intercept actually sends.
+func SignatureDriftFeishuSample(official bool) FeishuMessage {
+	now := time.Now()
+	drift := int64(-300_000)
+	check := SignatureDriftCheck{
+		Attempt:          1,
+		ChannelID:        1,
+		RequestTime:      now.UnixMilli(),
+		AttemptTime:      now.UnixMilli(),
+		DriftMsRequestID: &drift,
+		DriftMsAttempt:   &drift,
+		SigTime:          now.Add(-5 * time.Minute).Unix(),
+		BaseTime:         "attempt_start",
+		MaxEarlySeconds:  120,
+		MaxLateSeconds:   120,
+		Reason:           "early",
+		PolicyName:       "示例规则",
+		CustomerRow:      "其他客户",
+		DriftMode:        "enforce",
+		VerifyMode:       "off",
+	}
+	if official {
+		check.Reason = OfficialVerdictForged
+		check.DriftMode, check.VerifyMode = "off", "enforce"
+		check.Official = &OfficialVerifyResult{Verdict: OfficialVerdictForged, Status: http.StatusBadRequest, LatencyMs: 620,
+			Detail: "invalid_request_error: messages.1.content.0: Invalid `signature` in `thinking` block"}
+	}
+	message := SignatureDriftFeishuMessage("req_sample_0123456789", "mock-upstream", "claude-opus-4-8", check,
+		signatureAlertTitle(check, "已拦截"), "已拦截，按请求策略重试")
+	message.Lines = append([]string{"这是一条测试消息，以下为示例数据。"}, message.Lines...)
+	return message
 }
 
 // SignatureDriftStreamError ends a stream cut off mid-way. It is exactly the
@@ -481,6 +673,8 @@ func AppendSignatureDriftAdminInfo(c *gin.Context, other *model.LogOther) {
 	if state == nil || other == nil {
 		return
 	}
+	// Collect notify-mode official checks before writing the log.
+	collectPendingOfficialChecks(c, state)
 	lastAttempt := RequestPolicy(c).Attempts
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -492,19 +686,24 @@ func AppendSignatureDriftAdminInfo(c *gin.Context, other *model.LogOther) {
 		"flagged":     state.flagged,
 		"checks":      state.checks,
 	})
-	intercepted, flagged := false, false
+	intercepted, flagged, unverified := false, false, false
 	for _, check := range state.checks {
 		if check.Attempt != lastAttempt {
 			continue
 		}
 		intercepted = intercepted || check.Outcome == SignatureDriftIntercepted
 		flagged = flagged || check.Outcome == SignatureDriftFlagged
+		unverified = unverified || check.Official != nil && check.Official.Verdict == OfficialVerdictUnverified
 	}
 	switch {
 	case intercepted:
 		other.SetAdmin(model.SignatureDriftFlagKey, "intercepted")
 	case flagged:
 		other.SetAdmin(model.SignatureDriftFlagKey, "flagged")
+	case unverified:
+		// The response was let through, but the authenticity check could not
+		// conclude (timeout, unreachable proxy, rejected key).
+		other.SetAdmin(model.SignatureDriftFlagKey, "unverified")
 	}
 }
 
@@ -519,66 +718,44 @@ func formatDriftSeconds(ms *int64) string {
 	return fmt.Sprintf("%+.1f s", float64(*ms)/1000)
 }
 
-func signatureDriftFeishuMessage(c *gin.Context, info *relaycommon.RelayInfo, check SignatureDriftCheck, title, handling string) FeishuMessage {
-	requestTime := time.UnixMilli(check.RequestTime)
-	modelName := ""
-	if info != nil {
-		modelName = info.OriginModelName
-	}
-	direction := map[string]string{"early": "签名早于基准时间", "late": "签名晚于校验时间"}[check.Reason]
+// SignatureDriftFeishuMessage renders one intercept alert. It takes the values
+// it needs instead of a request context so the settings test button can render
+// a sample of the same message.
+func SignatureDriftFeishuMessage(requestID, channelName, modelName string, check SignatureDriftCheck, title, handling string) FeishuMessage {
 	lines := []string{
-		"请求时间(newapi)：" + formatGatewayTime(requestTime),
-		"请求 ID：" + c.GetString(common.RequestIdKey),
-		"漂移偏差：" + formatDriftSeconds(check.DriftMsRequestID) + "（相对请求 ID 时间）",
-		"本次尝试漂移：" + formatDriftSeconds(check.DriftMsAttempt),
-		fmt.Sprintf("阈值：早 %d s / 晚 %d s（基准：%s）", check.MaxEarlySeconds, check.MaxLateSeconds, check.BaseTime),
+		"请求时间(newapi)：" + formatGatewayTime(time.UnixMilli(check.RequestTime)),
+		"请求 ID：" + requestID,
 	}
-	if direction != "" {
-		lines = append(lines, "方向："+direction)
-	} else if check.Reason != "" {
-		lines = append(lines, "原因："+check.Reason)
+	if signatureTimeProblem(check) {
+		direction := map[string]string{"early": "签名早于基准时间", "late": "签名晚于校验时间"}[check.Reason]
+		lines = append(lines,
+			"漂移偏差："+formatDriftSeconds(check.DriftMsRequestID)+"（相对请求 ID 时间）",
+			"本次尝试漂移："+formatDriftSeconds(check.DriftMsAttempt),
+			fmt.Sprintf("阈值：早 %d s / 晚 %d s（基准：%s）", check.MaxEarlySeconds, check.MaxLateSeconds, check.BaseTime),
+		)
+		if direction != "" {
+			lines = append(lines, "方向："+direction)
+		} else if check.Reason != "" {
+			lines = append(lines, "原因："+check.Reason)
+		}
+		if check.SigTime > 0 {
+			lines = append(lines, "签名时间："+formatGatewayTime(time.Unix(check.SigTime, 0)))
+		}
 	}
-	if check.SigTime > 0 {
-		lines = append(lines, "签名时间："+formatGatewayTime(time.Unix(check.SigTime, 0)))
+	if signatureForged(check) {
+		official := check.Official
+		lines = append(lines,
+			"真伪：官方校验判定签名无效（伪造或被篡改）",
+			fmt.Sprintf("官方响应：HTTP %d，耗时 %d ms", official.Status, official.LatencyMs),
+		)
+		if official.Detail != "" {
+			lines = append(lines, "官方说明："+official.Detail)
+		}
 	}
 	lines = append(lines,
-		fmt.Sprintf("渠道：#%d %s ｜ 模型：%s ｜ 第 %d 次尝试", check.ChannelID, c.GetString("channel_name"), modelName, check.Attempt),
+		fmt.Sprintf("渠道：#%d %s ｜ 模型：%s ｜ 第 %d 次尝试", check.ChannelID, channelName, modelName, check.Attempt),
+		fmt.Sprintf("规则：%s / %s（时间校验：%s，真伪校验：%s）", check.PolicyName, check.CustomerRow, check.DriftMode, check.VerifyMode),
 		"处理："+handling,
 	)
 	return FeishuMessage{Title: title, Lines: lines}
-}
-
-func signatureDriftFinalFeishuMessage(c *gin.Context, info *relaycommon.RelayInfo, checks []SignatureDriftCheck, apiErr *types.NewAPIError) FeishuMessage {
-	requestTime, _ := signatureDriftBaseTimes(c, info)
-	reason := "重试次数已用完"
-	state := getSignatureDriftState(c, false)
-	if state != nil && state.lastAttemptDelivered {
-		reason = "流式输出已截断，不重试"
-	} else if !IsSignatureDriftError(apiErr) {
-		reason = "最后一次重试未能选到可用渠道：" + apiErr.Error()
-	} else if events := RequestPolicy(c).Events(); len(events) > 0 {
-		switch events[len(events)-1].Decision.Reason {
-		case "status_not_retryable", "system_retry_exclusion":
-			reason = "该状态码不在自动重试规则内"
-		case "strict_session":
-			reason = "会话严格模式不允许重试"
-		case "pinned_channel":
-			reason = "请求固定了渠道，不允许重试"
-		}
-	}
-	lines := []string{
-		"请求时间(newapi)：" + formatGatewayTime(requestTime),
-		"请求 ID：" + c.GetString(common.RequestIdKey),
-		"失败原因：" + reason,
-	}
-	for _, check := range checks {
-		if check.Outcome != SignatureDriftIntercepted {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("第 %d 次尝试：渠道 #%d，漂移 %s", check.Attempt, check.ChannelID, formatDriftSeconds(check.DriftMsRequestID)))
-	}
-	if info != nil {
-		lines = append(lines, "模型："+info.OriginModelName)
-	}
-	return FeishuMessage{Title: "【签名时间漂移 · 最终失败】", Lines: lines}
 }

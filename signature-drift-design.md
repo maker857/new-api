@@ -488,3 +488,175 @@ Client ──req──▶ newapi (request id: 20261125143110335…)
 | 最小保留时长 | 10 分钟 | 实际保留 = max(允许偏早, 这个值) + 余量 |
 | 不设限时的保留时长 | 24 小时 | “允许偏早”为不设限时使用 |
 | 存储 | 自动 | 有 Redis 用 Redis，否则用内存（多节点时提示） |
+
+---
+
+## 10. 签名真伪校验（官方 count_tokens）— 设计稿，未实现
+
+### 10.1 原理
+
+把上游返回的 thinking 签名放进一个**固定模板对话**，发到官方 `POST https://api.anthropic.com/v1/messages/count_tokens`。该接口免费、不生成内容，但会校验 thinking 块的签名。只替换模板里的 `signature`，不带用户的任何对话内容。
+
+模板（`model` 用本次尝试实际发给上游的模型名；不带 `max_tokens` / `stream` / `temperature` / `metadata`，count_tokens 不接受这些字段）：
+
+```json
+{
+  "model": "<上游实际模型>",
+  "messages": [
+    {"role": "user", "content": "Explain quantum entanglement in one paragraph."},
+    {"role": "assistant", "content": [
+      {"type": "thinking", "thinking": "", "signature": "<待校验签名>"},
+      {"type": "text", "text": "<固定回答文本>"}
+    ]},
+    {"role": "user", "content": "能否用更简单的语言解释？"}
+  ]
+}
+```
+
+请求头：`x-api-key: <官方 Key>`、`anthropic-version: 2023-06-01`、`content-type: application/json`。
+
+### 10.2 判定规则
+
+| 官方返回 | 判定 | 说明 |
+|---|---|---|
+| 200 | `genuine` 真 | Opus 5 及更早的模型签名不绑定对话，真签名直接通过 |
+| 400，错误信息含 `bound to a different conversation` | `genuine` 真 | Fable 5.1/5.2、Opus 5.5、Sonnet 5.5、Haiku 5.5 等模型的签名绑定原对话；放进模板对话会报这个错，说明签名能解开、是真的，只是不属于这段对话 |
+| 400，错误信息含 `Invalid \`signature\` in \`thinking\` block`，且**不含** `different conversation` | `forged` 假 | 伪造、篡改或无法解密的签名，唯一的「假」结论 |
+| 其他 400（模型不存在、请求格式等）、401/403/429/5xx、超时、熔断中 | `unverified` 未校验 | **一律放行**，只计数；连续失败发飞书告警 |
+
+补充判断（不需要额外请求）：签名头里已解析出的模型（`header_model`，f6）与上游实际模型不一致时，记为 `model_mismatch` 并标黄——不同模型的真签名送到 count_tokens 可能被静默丢弃并返回 200，单看 200 会误判为真。
+
+### 10.3 两种模式
+
+| 模式 | 校验时机 | 结论为假时 |
+|---|---|---|
+| `notify` 仅提醒 | 签名完整后立即发起，**不阻塞**响应（结论只用于记录和通知，等它只会增加延迟） | 日志标黄 ⚠ + 飞书「签名真伪 · 疑似伪造」，响应照常发给用户 |
+| `enforce` 拦截 | 非流式：写回客户端前同步校验；流式：沿用现有「签名事件暂扣到块结束」，在 `content_block_stop` 处同步校验后再放出 | 与时间漂移拦截**完全相同**：非流式按 429 走原有重试规则；流式截断并返回官方 Overloaded，不重试；写 type=8 拦截日志 + 飞书 |
+
+- `unverified` 在两种模式下都放行。
+- 同步校验超时默认 3 s，超时按 `unverified`。
+- 时间漂移与真伪校验各自出结论，**任一项要求拦截即拦截**；拦截原因分别记录：`early` / `late` / `forged`。
+- 同一签名（按指纹）短期缓存结论，避免重复请求。
+
+### 10.4 官方 Key 设置
+
+- 新设置项 `signature_drift_setting.official_api_key`：支持多个 Key（每行一个），轮流使用；某个 Key 返回 401/403 时暂停该 Key 并飞书告警。
+- 字段名以 `api_key` 结尾，`controller/option.go` 已有的敏感字段规则会让它**不回传到前端**；另返回 `OfficialApiKeyConfigured` 标记，前端只显示「已配置 N 个」。
+- 设置页提供「测试官方 Key」按钮（`POST /api/signature_drift/official_test`，RootAuth）：用一个明显伪造的签名请求一次，期望得到 `forged`，同时验证 Key 可用。
+- 可选出站代理 `official_proxy`；请求地址固定为 `https://api.anthropic.com`，不允许配置为任意地址。
+- 建议为此单独建一个 workspace，只用于 count_tokens。
+
+### 10.5 设置项（签名时间校验页新增「签名真伪校验」卡片）
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| ~~`official_verify_enabled`~~ | — | 由第 11 节规则的 `verify_mode` 取代 |
+| ~~`official_verify_mode`~~ | — | 同上 |
+| `official_api_key` | 空 | 每行一个，只写不读 |
+| `official_proxy` | 空 | 可选 |
+| `official_timeout_ms` | 3000 | 500～15000 |
+| `official_max_concurrency` | 20 | 超出时直接 `unverified`，不排队 |
+
+### 10.6 后端改动点
+
+| 位置 | 改动 |
+|---|---|
+| `setting/operation_setting/signature_drift_setting.go` | 新字段、默认值、`ValidateSignatureDriftOptions` 校验 |
+| 新增 `service/signature_official_verify.go` | 构造模板请求、调用官方接口、按 10.2 分类；Key 轮询、并发上限、熔断、结论缓存 |
+| `service/signature_drift.go` `CheckSignatureDrift` | 漂移判定后接入真伪校验并合并结论；`SignatureDriftCheck` 新增 `official_verdict`、`official_status`、`official_latency_ms`、`official_error`（脱敏） |
+| `relay/channel/claude/signature_drift.go` | 无结构变化，`Admit` / `checkClaudeResponseSignatures` 通过 `CheckSignatureDrift` 自动获得新校验 |
+| `controller/option.go` | `OfficialApiKeyConfigured` 标记 |
+| 新路由 | `official_test`（RootAuth） |
+| 飞书 | 新标题「签名真伪 · 疑似伪造」「签名真伪 · 已拦截」「官方校验异常」 |
+
+计费不受影响：count_tokens 免费，被拦截的尝试照旧不结算。
+
+### 10.7 前端
+
+- 「签名时间校验」页新增卡片（10.5 的字段 + 测试按钮）。
+- 日志详情弹窗「签名校验」区块加一行「官方校验：真 / 假 / 未校验（原因）」。
+- ⚠ 标记颜色规则不变：被拦截为红，仅提醒为黄。
+
+### 10.8 上线前实测（P0）
+
+1. 随机改一个字节的签名 → 期望 400 且不含 `different conversation`。
+2. 各模型的真签名放进模板 → Opus 5 期望 200；Fable 5.2 / Opus 5.5 / Sonnet 5.5 期望 400 `different conversation` 或 200，二者都判真。
+3. Fable 5.2 / Sonnet 5.5 / Haiku 5.5 的签名绑定账号：别的账号的真签名送来时，是否先被丢弃（200）而不是先校验签名——决定这些模型上能否识别伪造。
+4. 签名头平台位为 Bedrock / Vertex 的签名送到官方接口的结果，单独归类，不直接判假。
+5. 用另一模型的真签名、以上游模型名请求，确认 `model_mismatch` 检查是否必要。
+
+---
+
+## 11. 渠道校验配置（时间校验、真伪校验共用）— 设计稿，未实现
+
+### 11.1 结构：先选渠道，再分客户
+
+一份「渠道配置」= 一组渠道 + 若干客户行：
+
+```
+渠道配置「EVE 官渠」  渠道：#140、#193   模型：全部
+ ├─ 客户行 1：alice(12)、bob(35)      时间校验：拦截    真伪校验：拦截
+ ├─ 客户行 2：tester(99)              时间校验：关闭    真伪校验：关闭
+ └─ 其他客户（固定最后一行，不能删）   时间校验：仅提醒  真伪校验：仅提醒
+```
+
+- **没有指定客户**时只有一行，显示为「**全部客户**」，它的设置对调用这些渠道的所有用户生效。
+- **指定了客户**（加了客户行）后，那一行自动改名为「**其他客户**」，对没被列出的所有用户生效。
+- 每一行都单独设置两项：时间校验、真伪校验，各自选 关闭 / 仅提醒 / 拦截。
+- 没有出现在任何渠道配置里的渠道：不校验。
+
+这样不再有「客户规则 / 渠道规则」两层概念，一张配置就能看清这个渠道上每类客户怎么处理。
+
+### 11.2 匹配
+
+每次尝试（重试换渠道时重新匹配）：
+
+1. 找包含当前渠道、且模型匹配的渠道配置；没有 → 不校验。
+2. 在该配置里找包含当前用户的客户行；找到 → 用该行设置。
+3. 找不到 → 用「其他客户 / 全部客户」行。
+
+### 11.3 保存校验（避免混淆，冲突直接拒绝）
+
+- 同一个渠道只能出现在**一份**渠道配置里。配置上的「模型」只是过滤（不在列表里的模型不校验），不能用来把同一渠道拆成多份配置。
+- 同一份配置里，一个客户只能出现在**一行**。
+- 客户行至少选一个客户；「其他客户 / 全部客户」行始终存在。
+- 上限：配置 ≤ 200 份，每份客户行 ≤ 100 行，每行客户 ≤ 1000 个。
+
+### 11.4 与现有设置的关系
+
+- 保留总开关；阈值（允许偏早 / 偏晚、基准时间、读不到时间时的处理）、429 错误文案、官方 Key、代理、超时、并发仍是**全局**设置。
+- 现有的「处理方式」「渠道 ID」「模型」退役：已保存旧值且没有任何渠道配置时，自动生成一份配置（渠道 = 旧渠道 ID，模型 = 旧模型，「全部客户」行的时间校验 = 旧处理方式，`observe` → 仅提醒；真伪校验 = 关闭）。旧值留空表示全部渠道的，迁移为「全部 Anthropic 渠道」配置（见 11.5）。
+- 第 10 节的真伪校验开关与模式由客户行的「真伪校验」取代。
+- 只校验 Anthropic 渠道（type 14）的限制不变。
+
+### 11.5 「全部渠道」
+
+渠道选择里提供一个「全部 Anthropic 渠道」选项，最多一份配置使用它，作为兜底：当前渠道不在任何具体配置中时才用它。保存时它与具体渠道不能混选。
+
+### 11.6 存储
+
+- 单个选项 `signature_drift_setting.channel_policies`，JSON：
+  ```json
+  [{"id":"p1","name":"EVE 官渠","enabled":true,"channel_ids":[140,193],"all_channels":false,"models":[],
+    "customers":[
+      {"user_ids":[12,35],"drift_mode":"enforce","verify_mode":"enforce"},
+      {"user_ids":[99],"drift_mode":"off","verify_mode":"off"}],
+    "others":{"drift_mode":"notify","verify_mode":"notify"}}]
+  ```
+- 加载后建内存索引 `channelID → policy`、`policy → userID → 行`，匹配 O(1)，不查库。
+- 每次校验记录命中的配置名和行（「客户行 1」或「其他客户」），写入日志 admin_info 与飞书。
+
+### 11.7 代码改动点
+
+| 位置 | 改动 |
+|---|---|
+| `setting/operation_setting/signature_drift_setting.go` | `ChannelPolicies` 字段、旧值迁移、索引、`Resolve(channelID, userID, model)` 取代 `AppliesTo`、保存校验 |
+| `service/signature_drift.go` | `SignatureDriftActive` 返回命中行（两项都关闭 = 不启用）；按行的 `drift_mode` / `verify_mode` 决定是否拦截；`SignatureDriftCheck` 新增 `policy_name`、`customer_row`、`drift_mode`、`verify_mode` |
+| `relay/channel/claude/signature_drift.go` | 任一项为拦截才暂扣签名事件；都为仅提醒时直接放行、异步校验 |
+| 前端设置页 | 见 11.8 |
+
+### 11.8 页面
+
+- 「渠道校验配置」卡片：每份配置一个折叠块，块头显示名称、渠道、模型、启用开关；块内是客户表（客户 / 时间校验 / 真伪校验），最后一行固定为「其他客户」（没有客户行时显示「全部客户」）。
+- 「+ 添加客户行」在表格下方；「+ 新增渠道配置」在卡片右上角。
+- 「查看命中」：输入用户 + 渠道（+ 模型），显示命中哪份配置的哪一行。

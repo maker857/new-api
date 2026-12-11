@@ -31,7 +31,7 @@ import {
 } from '../signature-drift-marker'
 
 function otherWithFlag(
-  flag: 'intercepted' | 'flagged' | 'intercept_attempt'
+  flag: 'intercepted' | 'flagged' | 'intercept_attempt' | 'unverified'
 ): LogOtherData {
   return { admin_info: { signature_drift_flag: flag } }
 }
@@ -41,6 +41,7 @@ describe('signature drift marker', () => {
     ['intercepted', 'intercepted'],
     ['intercept_attempt', 'intercepted'],
     ['flagged', 'flagged'],
+    ['unverified', 'unverified'],
   ] as const)(
     'admin view with flag %s shows the %s marker',
     (flag, expected) => {

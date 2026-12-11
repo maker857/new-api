@@ -65,18 +65,12 @@ const createFeishuSchema = (t: (key: string) => string) =>
       ),
     signSecret: z.string().trim().max(256),
     notify_intercept: z.boolean(),
-    notify_final_failure: z.boolean(),
-    notify_released: z.boolean(),
     rate_limit_per_minute: z.number().int().min(1).max(600),
   })
 
 type FeishuFormValues = z.infer<ReturnType<typeof createFeishuSchema>>
 
-type SwitchKey =
-  | 'enabled'
-  | 'notify_intercept'
-  | 'notify_final_failure'
-  | 'notify_released'
+type SwitchKey = 'enabled' | 'notify_intercept'
 
 const SWITCHES: { key: SwitchKey; label: string; description: string }[] = [
   {
@@ -86,20 +80,9 @@ const SWITCHES: { key: SwitchKey; label: string; description: string }[] = [
   },
   {
     key: 'notify_intercept',
-    label: 'Notify each interception',
+    label: 'Notify each problem found',
     description:
-      'Request time, request ID and drift of every withheld response.',
-  },
-  {
-    key: 'notify_final_failure',
-    label: 'Notify final failures',
-    description: 'When a request still fails because of drift after retries.',
-  },
-  {
-    key: 'notify_released',
-    label: 'Notify flagged responses',
-    description:
-      'Drift that reached the client: observe mode, later signatures, or limits reached.',
+      'One message per response whose signature drifted beyond the limits or was judged forged. A withheld response and one only flagged both count, and each problem is reported once.',
   },
 ]
 
@@ -116,9 +99,6 @@ export function FeishuNotifySection(props: FeishuNotifySectionProps) {
       webhook: '',
       signSecret: '',
       notify_intercept: props.defaultValues[`${PREFIX}notify_intercept`],
-      notify_final_failure:
-        props.defaultValues[`${PREFIX}notify_final_failure`],
-      notify_released: props.defaultValues[`${PREFIX}notify_released`],
       rate_limit_per_minute:
         props.defaultValues[`${PREFIX}rate_limit_per_minute`] || 20,
     }),
@@ -129,8 +109,14 @@ export function FeishuNotifySection(props: FeishuNotifySectionProps) {
     defaultValues: initialValues,
   })
   useResetForm(form, updateOption.isPending ? undefined : initialValues)
-  const sendTest = useMutation({
-    mutationFn: testFeishuNotify,
+  const sendTimeTest = useMutation({
+    mutationFn: () => testFeishuNotify('time'),
+    onSuccess: () => toast.success(t('Test message sent')),
+    onError: (error) => handleServerError(error),
+    meta: { errorToast: false },
+  })
+  const sendOfficialTest = useMutation({
+    mutationFn: () => testFeishuNotify('official'),
     onSuccess: () => toast.success(t('Test message sent')),
     onError: (error) => handleServerError(error),
     meta: { errorToast: false },
@@ -260,10 +246,18 @@ export function FeishuNotifySection(props: FeishuNotifySectionProps) {
             <Button
               type='button'
               variant='outline'
-              disabled={sendTest.isPending}
-              onClick={() => sendTest.mutate()}
+              disabled={sendTimeTest.isPending || sendOfficialTest.isPending}
+              onClick={() => sendTimeTest.mutate()}
             >
-              {t('Send test message')}
+              {t('Send test message (time check)')}
+            </Button>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={sendTimeTest.isPending || sendOfficialTest.isPending}
+              onClick={() => sendOfficialTest.mutate()}
+            >
+              {t('Send test message (authenticity check)')}
             </Button>
           </div>
         </SettingsForm>

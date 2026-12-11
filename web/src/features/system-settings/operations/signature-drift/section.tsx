@@ -33,18 +33,17 @@ import { SettingsPageFormActions } from '../../components/settings-page-context'
 import { useResetForm } from '../../hooks/use-reset-form'
 import { useSavePolicy } from '../../request-policies/use-save-policy'
 import type { SignatureDriftSettings } from '../../types'
+import { parseKeyLast4 } from './api'
 import { SignatureDriftErrorPreview } from './error-preview'
-import {
-  SignatureDriftLimitField,
-  SignatureDriftSelectField,
-  SignatureDriftTextField,
-} from './fields'
+import { SignatureDriftLimitField, SignatureDriftSelectField } from './fields'
 import {
   createSignatureDriftSchema,
   toSignatureDriftFormValues,
   toSignatureDriftOptions,
   type SignatureDriftFormValues,
 } from './form'
+import { OfficialVerifyCard } from './official-card'
+import { SignaturePoliciesCard } from './policies-card'
 
 type SignatureDriftSectionProps = {
   defaultValues: SignatureDriftSettings
@@ -73,6 +72,7 @@ export function SignatureDriftSection(props: SignatureDriftSectionProps) {
     )
     if (Object.keys(changed).length > 0) {
       await savePolicy.mutateAsync(changed)
+      form.setValue('official_api_key', '')
     }
   }
 
@@ -85,9 +85,9 @@ export function SignatureDriftSection(props: SignatureDriftSectionProps) {
           saveLabel='Save signature check settings'
         />
         <SettingsCard
-          title={t('Signature time check')}
+          title={t('Signature check')}
           description={t(
-            'Reads the issue time in thinking signatures of upstream responses and compares it with the request time. Content is never held back: a non-stream response past the limit fails with the error below and the ordinary retry rules decide; a stream is cut off with that error and not retried.'
+            'Reads the issue time in thinking signatures of upstream responses and compares it with the request time. These limits apply to every channel policy; which channels and customers are checked, and whether to notify or intercept, is set in the channel check policies. An intercepted non-stream response fails with the error below and the ordinary retry rules decide; a stream is cut off and not retried.'
           )}
         >
           <div className='space-y-4'>
@@ -98,9 +98,9 @@ export function SignatureDriftSection(props: SignatureDriftSectionProps) {
                 <FormControl>
                   <SettingsSwitchField
                     controlId='signature-drift-enabled'
-                    label={t('Enable signature time check')}
+                    label={t('Enable signature checks')}
                     description={t(
-                      'Only Anthropic channels are checked; other channel types (AWS, Vertex and others) are not.'
+                      'Master switch for the time check and the authenticity check. Only Anthropic channels are checked; other channel types (AWS, Vertex and others) are not.'
                     )}
                     checked={field.value}
                     onCheckedChange={field.onChange}
@@ -109,15 +109,6 @@ export function SignatureDriftSection(props: SignatureDriftSectionProps) {
               )}
             />
             <SettingsFormGrid>
-              <SignatureDriftSelectField
-                name='mode'
-                label='Handling'
-                description='Observe only flags and notifies. Intercept stops the response: non-stream fails with a 429 and is retried under the ordinary rules; a stream is cut off and not retried.'
-                options={[
-                  { value: 'observe', label: 'Observe only' },
-                  { value: 'enforce', label: 'Intercept' },
-                ]}
-              />
               <SignatureDriftSelectField
                 name='base_time'
                 label='Compare the signature time with'
@@ -154,21 +145,19 @@ export function SignatureDriftSection(props: SignatureDriftSectionProps) {
                   { value: 'block', label: 'Treat as drift' },
                 ]}
               />
-              <SignatureDriftTextField
-                name='channel_ids'
-                label='Channel IDs'
-                description='Comma-separated. Leave empty for all channels.'
-                placeholder='e.g. 140,141'
-              />
-              <SignatureDriftTextField
-                name='models'
-                label='Models'
-                description='Comma-separated exact model names. Leave empty for all models.'
-              />
             </SettingsFormGrid>
           </div>
         </SettingsCard>
 
+        <SignaturePoliciesCard />
+        <OfficialVerifyCard
+          keyCount={
+            Number(props.defaultValues.SignatureOfficialApiKeyCount) || 0
+          }
+          keyLast4={parseKeyLast4(
+            props.defaultValues.SignatureOfficialApiKeyLast4
+          )}
+        />
         <SignatureDriftErrorPreview disabled={!enabled} />
       </SettingsForm>
     </Form>

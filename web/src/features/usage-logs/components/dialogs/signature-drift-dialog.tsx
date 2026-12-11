@@ -40,6 +40,12 @@ const DIRECTION_LABELS: Record<string, string> = {
   late: 'Signed later than allowed',
 }
 
+const OFFICIAL_VERDICT_LABELS: Record<string, string> = {
+  genuine: 'Genuine',
+  forged: 'Forged',
+  unverified: 'Not verified (inconclusive)',
+}
+
 type SignatureDriftDialogProps = {
   other: LogOtherData | null
   open: boolean
@@ -59,16 +65,20 @@ function CheckSection(props: { check: SignatureDriftCheck }) {
   let platform = t('Absent (first party)')
   if (check.platform === 1) platform = t('1 (Bedrock)')
   else if (check.platform != null) platform = String(check.platform)
-  const reason =
-    check.outcome === 'decode_failed' || !check.sig_time
-      ? check.reason
-      : (DIRECTION_LABELS[check.reason ?? ''] ?? check.reason)
+  let reason: string | undefined
+  if (check.reason === 'forged') {
+    reason = t('Forged signature')
+  } else if (check.outcome === 'decode_failed' || !check.sig_time) {
+    reason = check.reason
+  } else {
+    reason = DIRECTION_LABELS[check.reason ?? ''] ?? check.reason
+  }
 
   return (
     <DetailSection
       label={t('Attempt {{attempt}} · channel #{{channel}}', {
         attempt: check.attempt,
-        channel: check.channel_id,
+        channel: check.channel_id || '—',
       })}
       variant={check.outcome === 'intercepted' ? 'danger' : undefined}
     >
@@ -132,6 +142,47 @@ function CheckSection(props: { check: SignatureDriftCheck }) {
           value={check.upstream_message_id}
           mono
         />
+      )}
+      {check.official && (
+        <>
+          <DetailRow
+            label={t('Official verdict')}
+            value={t(
+              OFFICIAL_VERDICT_LABELS[check.official.verdict] ??
+                check.official.verdict
+            )}
+          />
+          {check.official.status != null && (
+            <DetailRow
+              label={t('Official HTTP status')}
+              value={String(check.official.status)}
+              mono
+            />
+          )}
+          {check.official.latency_ms != null && (
+            <DetailRow
+              label={t('Official latency')}
+              value={
+                (check.official.attempts ?? 0) > 1
+                  ? t('{{ms}} ms in {{attempts}} tries', {
+                      ms: check.official.latency_ms,
+                      attempts: check.official.attempts,
+                    })
+                  : `${check.official.latency_ms} ms`
+              }
+              mono
+            />
+          )}
+          {check.official.cached && (
+            <DetailRow label={t('Official')} value={t('Cached result')} />
+          )}
+          {check.official.detail && (
+            <DetailRow
+              label={t('Official detail')}
+              value={check.official.detail}
+            />
+          )}
+        </>
       )}
     </DetailSection>
   )

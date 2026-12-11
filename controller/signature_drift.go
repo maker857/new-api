@@ -72,12 +72,68 @@ func DecodeSignatureDrift(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
 }
 
-// TestFeishuNotify sends one test message with the saved Feishu settings.
+// signatureOfficialKeyLast4JSON lists the saved keys' last four characters so
+// the settings page can show which keys are stored without revealing them.
+func signatureOfficialKeyLast4JSON() string {
+	keys := operation_setting.GetSignatureDriftSetting().OfficialAPIKeys()
+	last4 := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if len(key) <= 4 {
+			last4 = append(last4, key)
+			continue
+		}
+		last4 = append(last4, key[len(key)-4:])
+	}
+	encoded, err := common.Marshal(last4)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
+}
+
+// TestSignatureOfficialKeys makes real requests to Anthropic with each key,
+// the same way the live check will. Keys and proxy come from the form so they
+// can be tested before saving; empty keys mean the saved ones. Each result
+// names the key's last four characters so keys can be told apart.
+func TestSignatureOfficialKeys(c *gin.Context) {
+	var request struct {
+		Model string   `json:"model"`
+		Keys  []string `json:"keys"`
+		// Proxy is the proxy field as typed; nil uses the saved proxy.
+		Proxy *string `json:"proxy"`
+	}
+	_ = common.DecodeJson(c.Request.Body, &request)
+	modelName := strings.TrimSpace(request.Model)
+	if modelName == "" {
+		modelName = "claude-opus-4-8"
+	}
+	proxy := operation_setting.GetSignatureDriftSetting().OfficialProxy
+	if request.Proxy != nil {
+		proxy = strings.TrimSpace(*request.Proxy)
+		if err := operation_setting.ValidateSignatureDriftOptions(map[string]string{operation_setting.SignatureDriftOptionPrefix + "official_proxy": proxy}); err != nil {
+			common.ApiErrorMsg(c, err.Error())
+			return
+		}
+	}
+	keys := make([]string, 0, len(request.Keys))
+	for _, key := range request.Keys {
+		if key = strings.TrimSpace(key); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	results := service.TestOfficialKeys(c.Request.Context(), keys, modelName, proxy)
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"results": results}})
+}
+
+// TestFeishuNotify sends the sample alert of one intercept kind with the saved
+// Feishu settings: "official" for a forged signature, anything else for a time
+// drift.
 func TestFeishuNotify(c *gin.Context) {
-	err := service.SendFeishuMessage(service.FeishuMessage{
-		Title: "【测试通知】",
-		Lines: []string{"这是一条来自 new-api 的测试消息。", "发送时间：" + time.Now().Format("2006-01-02 15:04:05 (MST -07:00)")},
-	})
+	var request struct {
+		Kind string `json:"kind"`
+	}
+	_ = common.DecodeJson(c.Request.Body, &request)
+	err := service.SendFeishuMessage(service.SignatureDriftFeishuSample(request.Kind == "official"))
 	if err != nil {
 		common.ApiErrorMsg(c, err.Error())
 		return

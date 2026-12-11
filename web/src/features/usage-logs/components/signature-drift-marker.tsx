@@ -30,6 +30,9 @@ import { formatLogQuota } from '@/lib/format'
 
 import {
   formatDriftSeconds,
+  getSignatureDriftChecks,
+  getSignatureDriftLevelKind,
+  officialVerdictLabel,
   type SignatureDriftLevel,
 } from '../lib/signature-drift'
 import type { LogOtherData, SignatureDriftCheck } from '../types'
@@ -53,14 +56,29 @@ type SignatureDriftMarkerProps = {
 
 export function SignatureDriftMarker(props: SignatureDriftMarkerProps) {
   const { t } = useTranslation()
+  const lk = getSignatureDriftLevelKind(props.other, true)
+  const kind = lk?.kind ?? 'time'
   const summary = props.other?.admin_info?.signature_drift
-  const intercept = props.other?.admin_info?.signature_intercept
-  const checks = summary?.checks ?? (intercept ? [intercept.check] : [])
+  const checks = getSignatureDriftChecks(props.other)
   const first = checks[0]
-  const label =
-    props.level === 'intercepted'
-      ? t('Signature time drift: intercepted')
-      : t('Signature time drift: flagged, not intercepted')
+
+  let label: string
+  if (props.level === 'unverified') {
+    label = t('Signature authenticity: not verified, let through')
+  } else if (props.level === 'intercepted') {
+    label =
+      kind === 'authenticity'
+        ? t('Signature authenticity: intercepted')
+        : t('Signature time drift: intercepted')
+  } else {
+    label =
+      kind === 'authenticity'
+        ? t('Signature authenticity: flagged, not intercepted')
+        : t('Signature time drift: flagged, not intercepted')
+  }
+
+  // Show official verdict in tooltip when available on the first check.
+  const official = first?.official
   const details = [
     label,
     summary &&
@@ -68,22 +86,33 @@ export function SignatureDriftMarker(props: SignatureDriftMarkerProps) {
         intercepted: summary.intercepted,
         flagged: summary.flagged,
       }),
-    t('Largest drift: {{drift}}', {
-      drift: formatDriftSeconds(largestDrift(checks)),
-    }),
-    first &&
+    kind === 'time' &&
+      t('Largest drift: {{drift}}', {
+        drift: formatDriftSeconds(largestDrift(checks)),
+      }),
+    kind === 'time' &&
+      first &&
       t('Limit: early {{early}}s / late {{late}}s', {
         early: first.max_early_seconds,
         late: first.max_late_seconds,
       }),
+    official &&
+      t('Official: {{verdict}}', {
+        verdict: t(officialVerdictLabel(official)),
+      }),
+    official?.detail,
   ].filter(Boolean)
+
+  let variant: 'destructive' | 'warning' | 'secondary' = 'warning'
+  if (props.level === 'intercepted') variant = 'destructive'
+  else if (props.level === 'unverified') variant = 'secondary'
 
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <Badge
-            variant={props.level === 'intercepted' ? 'destructive' : 'warning'}
+            variant={variant}
             className='h-5 min-w-5 shrink-0 cursor-help rounded-full px-1'
             role='img'
             aria-label={label}

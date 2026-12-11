@@ -919,6 +919,43 @@ func TestSignatureDriftFinalErrorMatchesAnthropic(t *testing.T) {
 	}
 }
 
+// A time violation that already withholds the attempt skips the official
+// check: its verdict cannot change the outcome and would only delay the client.
+func TestTimeInterceptSkipsOfficialCheck(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setting := operation_setting.GetSignatureDriftSetting()
+	saved := *setting
+	t.Cleanup(func() { *setting = saved })
+	setting.Enabled = true
+	setting.BaseTime = operation_setting.SignatureDriftBaseAttemptStart
+	setting.MaxEarlySeconds, setting.MaxLateSeconds = 120, 120
+	setting.ChannelPolicies = []operation_setting.ChannelPolicy{{
+		Name: "p", Enabled: true, ChannelIDs: []int{7},
+		Others: operation_setting.PolicyCustomerRow{DriftMode: "enforce", VerifyMode: "enforce"},
+	}}
+	// A closed proxy proves the request is never made: if it were, the check
+	// would record an unverified verdict instead of no verdict at all.
+	setting.OfficialAPIKey, setting.OfficialProxy = "sk-test", "http://127.0.0.1:1"
+
+	c, _, info := newSignatureDriftContext()
+	check, intercept := service.CheckSignatureDrift(c, info, thinkingSignature(time.Now().Add(-time.Hour)), 0, "msg_1")
+	require.True(t, intercept)
+	assert.Equal(t, "early", check.Reason)
+	assert.Nil(t, check.Official, "the official call is unnecessary when the attempt is already withheld")
+
+	c2, _, info2 := newSignatureDriftContext()
+	check2, intercept2 := service.CheckSignatureDrift(c2, info2, thinkingSignature(time.Now()), 0, "msg_2")
+	assert.False(t, intercept2)
+	require.NotNil(t, check2.Official, "a passing time check still runs the official check")
+	assert.Equal(t, service.OfficialVerdictUnverified, check2.Official.Verdict)
+
+	// A response let through because the official check could not conclude
+	// is still marked, so the administrator sees it in the log list.
+	other := model.NewLogOther()
+	service.AppendSignatureDriftAdminInfo(c2, other)
+	assert.Contains(t, other.JSONString(), fmt.Sprintf("%q:%q", model.SignatureDriftFlagKey, "unverified"))
+}
+
 // The log marker follows the last attempt: an answer that came after a
 // withheld attempt is unmarked, a request whose last attempt was withheld is
 // red, and a drift let through in observe mode is yellow.

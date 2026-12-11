@@ -42,12 +42,18 @@ const saved: SignatureDriftSettings = {
   'signature_drift_setting.rate_limit_tier': 'start',
   'signature_drift_setting.rate_limit_tokens_per_minute': '{}',
   'signature_drift_setting.rate_limit_org_id': '',
+  'signature_drift_setting.channel_policies': 'null',
+  'signature_drift_setting.official_proxy': '',
+  'signature_drift_setting.official_timeout_ms': 3000,
+  'signature_drift_setting.official_retry_times': 1,
+  SignatureOfficialApiKeyCount: 1,
+  SignatureOfficialApiKeyLast4: '["abcd"]',
 }
 
 describe('signature drift settings form', () => {
   test.each([
     ['message naming the signature', { final_error_message: '签名漂移' }],
-    ['non-numeric channel id', { channel_ids: '140,a' }],
+    ['a non-proxy URL', { official_proxy: 'ftp://proxy' }],
   ])('rejects %s', (_name, override) => {
     const values = { ...toSignatureDriftFormValues(saved), ...override }
     expect(createSignatureDriftSchema(t).safeParse(values).success).toBe(false)
@@ -88,6 +94,42 @@ describe('signature drift settings form', () => {
     const options = toSignatureDriftOptions({ ...values, max_late_seconds: 30 })
     expect(options['signature_drift_setting.max_late_seconds']).toBe('0')
     expect(options['signature_drift_setting.max_early_seconds']).toBe('120')
+  })
+
+  test('settings saved before channel policies load as one policy with the same handling', () => {
+    const values = toSignatureDriftFormValues(saved)
+    expect(values.channel_policies).toHaveLength(1)
+    expect(values.channel_policies[0]).toMatchObject({
+      channel_ids: [140, 141],
+      all_channels: false,
+      customers: [],
+      others: { drift_mode: 'enforce', verify_mode: 'off' },
+    })
+    const options = toSignatureDriftOptions(values)
+    expect(
+      JSON.parse(options['signature_drift_setting.channel_policies'])
+    ).toHaveLength(1)
+  })
+
+  test('saved channel policies, even an empty list, replace the legacy fields', () => {
+    const values = toSignatureDriftFormValues({
+      ...saved,
+      'signature_drift_setting.channel_policies': '[]',
+    })
+    expect(values.channel_policies).toEqual([])
+  })
+
+  test('an empty key field keeps the saved keys and typed keys are saved one per line', () => {
+    const values = toSignatureDriftFormValues(saved)
+    expect(values.official_api_key).toBe('')
+    expect(toSignatureDriftOptions(values)).not.toHaveProperty(
+      'signature_drift_setting.official_api_key'
+    )
+    const typed = toSignatureDriftOptions({
+      ...values,
+      official_api_key: ' sk-a \n\n sk-b ',
+    })
+    expect(typed['signature_drift_setting.official_api_key']).toBe('sk-a\nsk-b')
   })
 
   test('the preview is always a 429 rate_limit_error', () => {

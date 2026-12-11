@@ -399,13 +399,17 @@ export type SignatureDriftSettings = {
   'signature_drift_setting.rate_limit_tier': string
   'signature_drift_setting.rate_limit_tokens_per_minute': string
   'signature_drift_setting.rate_limit_org_id': string
+  'signature_drift_setting.channel_policies': string
+  'signature_drift_setting.official_proxy': string
+  'signature_drift_setting.official_timeout_ms': number
+  'signature_drift_setting.official_retry_times': number
+  SignatureOfficialApiKeyCount: number
+  SignatureOfficialApiKeyLast4: string
 }
 
 export type FeishuNotifySettings = {
   'feishu_notify_setting.enabled': boolean
   'feishu_notify_setting.notify_intercept': boolean
-  'feishu_notify_setting.notify_final_failure': boolean
-  'feishu_notify_setting.notify_released': boolean
   'feishu_notify_setting.rate_limit_per_minute': number
   FeishuWebhookConfigured: boolean
   FeishuSignSecretConfigured: boolean

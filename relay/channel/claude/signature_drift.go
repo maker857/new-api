@@ -48,6 +48,9 @@ type StreamSignatureDrift struct {
 	cutErr     *types.NewAPIError
 	delivered  bool
 	usageFinal bool
+	// canIntercept is false when every check is notify-only; then nothing is
+	// held back and signatures are checked as they pass through.
+	canIntercept bool
 }
 
 // NewStreamSignatureDrift returns nil when the check does not apply.
@@ -56,12 +59,13 @@ func NewStreamSignatureDrift(c *gin.Context, info *relaycommon.RelayInfo, claude
 		return nil
 	}
 	return &StreamSignatureDrift{
-		c:          c,
-		info:       info,
-		claudeInfo: claudeInfo,
-		blockTypes: map[int]string{},
-		signatures: map[int]string{},
-		held:       map[int][]string{},
+		c:            c,
+		info:         info,
+		claudeInfo:   claudeInfo,
+		blockTypes:   map[int]string{},
+		signatures:   map[int]string{},
+		held:         map[int][]string{},
+		canIntercept: service.SignatureCheckCanIntercept(c, info),
 	}
 }
 
@@ -95,12 +99,18 @@ func (d *StreamSignatureDrift) Admit(data string) ([]string, *types.NewAPIError)
 		d.blockTypes[index] = event.ContentBlock.Type
 		if event.ContentBlock.Type == "thinking" && event.ContentBlock.Signature != "" {
 			d.signatures[index] = event.ContentBlock.Signature
+			if !d.canIntercept {
+				break
+			}
 			d.held[index] = append(d.held[index], data)
 			return nil, nil
 		}
 	case "content_block_delta":
 		if event.Delta != nil && event.Delta.Type == "signature_delta" {
 			d.signatures[index] += event.Delta.Signature
+			if !d.canIntercept {
+				break
+			}
 			d.held[index] = append(d.held[index], data)
 			return nil, nil
 		}

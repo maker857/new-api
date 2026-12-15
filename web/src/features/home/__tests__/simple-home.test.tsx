@@ -112,6 +112,7 @@ describe('simple homepage', () => {
     render(<Home />)
 
     expect(screen.getByRole('heading', { name: /一站式 AI 接入/ })).toBeTruthy()
+    expect(screen.getByRole('main').className).toContain('min-h-svh')
     expect(screen.getByText('轻松开始')).toBeTruthy()
     expect(screen.queryByText('Public footer')).toBeNull()
     expect(

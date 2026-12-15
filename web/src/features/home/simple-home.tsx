@@ -47,7 +47,7 @@ export function SimpleHome({ config }: { config: HomePageStyleConfig }) {
 
   return (
     <SimplePublicLayout showFooter={false}>
-      <main className='bg-[#f4f1e9] px-4 pt-24 pb-8 text-[#191919] dark:bg-[#1c1b19] dark:text-[#f5f2ec]'>
+      <main className='min-h-svh bg-[#f4f1e9] px-4 pt-24 pb-8 text-[#191919] dark:bg-[#1c1b19] dark:text-[#f5f2ec]'>
         <div className='mx-auto max-w-4xl'>
           <section className='rounded-[26px] border border-[#e7dfd1] bg-[#fbfaf7] px-6 py-14 text-center shadow-sm sm:px-12 dark:border-[#494339] dark:bg-[#292723]'>
             <span className='inline-block rounded-full border border-[#eabda8] bg-[#f9ede8] px-4 py-1 text-sm font-semibold text-[#b94e2d] dark:bg-[#493025] dark:text-[#f9b79c]'>

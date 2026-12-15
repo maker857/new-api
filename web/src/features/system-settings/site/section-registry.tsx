@@ -28,6 +28,7 @@ import { NoticeSection } from '../maintenance/notice-section'
 import { SidebarModulesSection } from '../maintenance/sidebar-modules-section'
 import type { SiteSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { HomePageStyleSection } from './home-page-style-section'
 
 const SITE_SECTIONS = [
   {
@@ -52,6 +53,13 @@ const SITE_SECTIONS = [
           },
         }}
       />
+    ),
+  },
+  {
+    id: 'home-page-style',
+    titleKey: 'Homepage style',
+    build: (settings: SiteSettings) => (
+      <HomePageStyleSection defaultValue={settings.HomePageStyleConfig} />
     ),
   },
   {

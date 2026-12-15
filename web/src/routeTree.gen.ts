@@ -29,6 +29,9 @@ import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
+import { Route as ClientDownloadsIndexRouteImport } from './routes/client-downloads/index'
+import { Route as DeveloperGuideIndexRouteImport } from './routes/developer-guide/index'
+import { Route as GettingStartedIndexRouteImport } from './routes/getting-started/index'
 import { Route as OauthProviderRouteImport } from './routes/oauth/$provider'
 import { Route as PricingIndexRouteImport } from './routes/pricing/index'
 import { Route as RankingsIndexRouteImport } from './routes/rankings/index'
@@ -170,6 +173,21 @@ const AuthenticatedSystemSettingsRouteRoute =
 const AboutIndexRoute = AboutIndexRouteImport.update({
   id: '/about/',
   path: '/about/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ClientDownloadsIndexRoute = ClientDownloadsIndexRouteImport.update({
+  id: '/client-downloads/',
+  path: '/client-downloads/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeveloperGuideIndexRoute = DeveloperGuideIndexRouteImport.update({
+  id: '/developer-guide/',
+  path: '/developer-guide/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GettingStartedIndexRoute = GettingStartedIndexRouteImport.update({
+  id: '/getting-started/',
+  path: '/getting-started/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OauthProviderRoute = OauthProviderRouteImport.update({
@@ -442,6 +460,9 @@ export interface FileRoutesByFullPath {
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
+  '/client-downloads/': typeof ClientDownloadsIndexRoute
+  '/developer-guide/': typeof DeveloperGuideIndexRoute
+  '/getting-started/': typeof GettingStartedIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
@@ -504,6 +525,9 @@ export interface FileRoutesByTo {
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
+  '/client-downloads': typeof ClientDownloadsIndexRoute
+  '/developer-guide': typeof DeveloperGuideIndexRoute
+  '/getting-started': typeof GettingStartedIndexRoute
   '/pricing': typeof PricingIndexRoute
   '/rankings': typeof RankingsIndexRoute
   '/setup': typeof SetupIndexRoute
@@ -570,6 +594,9 @@ export interface FileRoutesById {
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
+  '/client-downloads/': typeof ClientDownloadsIndexRoute
+  '/developer-guide/': typeof DeveloperGuideIndexRoute
+  '/getting-started/': typeof GettingStartedIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
@@ -635,6 +662,9 @@ export interface FileRouteTypes {
     | '/chat2link'
     | '/oauth/$provider'
     | '/about/'
+    | '/client-downloads/'
+    | '/developer-guide/'
+    | '/getting-started/'
     | '/pricing/'
     | '/rankings/'
     | '/setup/'
@@ -697,6 +727,9 @@ export interface FileRouteTypes {
     | '/chat2link'
     | '/oauth/$provider'
     | '/about'
+    | '/client-downloads'
+    | '/developer-guide'
+    | '/getting-started'
     | '/pricing'
     | '/rankings'
     | '/setup'
@@ -762,6 +795,9 @@ export interface FileRouteTypes {
     | '/_authenticated/chat2link'
     | '/oauth/$provider'
     | '/about/'
+    | '/client-downloads/'
+    | '/developer-guide/'
+    | '/getting-started/'
     | '/pricing/'
     | '/rankings/'
     | '/setup/'
@@ -819,6 +855,9 @@ export interface RootRouteChildren {
   errors503Route: typeof errors503Route
   OauthProviderRoute: typeof OauthProviderRoute
   AboutIndexRoute: typeof AboutIndexRoute
+  ClientDownloadsIndexRoute: typeof ClientDownloadsIndexRoute
+  DeveloperGuideIndexRoute: typeof DeveloperGuideIndexRoute
+  GettingStartedIndexRoute: typeof GettingStartedIndexRoute
   PricingIndexRoute: typeof PricingIndexRoute
   RankingsIndexRoute: typeof RankingsIndexRoute
   SetupIndexRoute: typeof SetupIndexRoute
@@ -965,6 +1004,27 @@ declare module '@tanstack/react-router' {
       path: '/about'
       fullPath: '/about/'
       preLoaderRoute: typeof AboutIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/client-downloads/': {
+      id: '/client-downloads/'
+      path: '/client-downloads'
+      fullPath: '/client-downloads/'
+      preLoaderRoute: typeof ClientDownloadsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/developer-guide/': {
+      id: '/developer-guide/'
+      path: '/developer-guide'
+      fullPath: '/developer-guide/'
+      preLoaderRoute: typeof DeveloperGuideIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/getting-started/': {
+      id: '/getting-started/'
+      path: '/getting-started'
+      fullPath: '/getting-started/'
+      preLoaderRoute: typeof GettingStartedIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/oauth/$provider': {
@@ -1428,6 +1488,9 @@ const rootRouteChildren: RootRouteChildren = {
   errors503Route: errors503Route,
   OauthProviderRoute: OauthProviderRoute,
   AboutIndexRoute: AboutIndexRoute,
+  ClientDownloadsIndexRoute: ClientDownloadsIndexRoute,
+  DeveloperGuideIndexRoute: DeveloperGuideIndexRoute,
+  GettingStartedIndexRoute: GettingStartedIndexRoute,
   PricingIndexRoute: PricingIndexRoute,
   RankingsIndexRoute: RankingsIndexRoute,
   SetupIndexRoute: SetupIndexRoute,

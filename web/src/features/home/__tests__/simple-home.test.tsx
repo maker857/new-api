@@ -1,0 +1,340 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { ReactElement, ReactNode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { Home } from '../index'
+import { SimpleHome } from '../simple-home'
+import { SimpleResourcePage } from '../simple-resource-page'
+import { DEFAULT_HOME_PAGE_STYLE } from '../style-config'
+
+const state = vi.hoisted(() => ({
+  status: {
+    system_name: 'Example Site',
+    docs_link: '/docs',
+    home_page_style_config: '',
+  },
+  latestDownloads: undefined as
+    | {
+        cc_switch?: { label: string; url: string }[]
+        antigravity?: { label: string; url: string }[]
+      }
+    | undefined,
+}))
+
+vi.mock('@tanstack/react-query', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@tanstack/react-query')>()),
+  useQuery: () => ({ data: state.latestDownloads }),
+}))
+vi.mock('./api', () => ({ getHomepageDownloads: vi.fn() }))
+vi.mock('./hooks', () => ({
+  useHomePageContent: () => ({ content: null, isLoaded: true, isUrl: false }),
+}))
+vi.mock('@/context/theme-provider', () => ({
+  useTheme: () => ({ resolvedTheme: 'light' }),
+}))
+vi.mock('@/stores/auth-store', () => ({
+  useAuthStore: () => ({ auth: { user: null } }),
+}))
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string) => key,
+    i18n: { language: 'en' },
+  }),
+}))
+vi.mock('@/hooks/use-status', () => ({
+  useStatus: () => ({
+    status: state.status,
+    loading: false,
+  }),
+}))
+vi.mock('@/components/layout', () => ({
+  PublicLayout: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
+}))
+vi.mock('@/components/layout/components/footer', () => ({
+  Footer: () => <footer>Public footer</footer>,
+}))
+vi.mock('@/features/errors/not-found-error', () => ({
+  NotFoundError: () => <div>Not found</div>,
+}))
+vi.mock('@/components/copy-button', () => ({ CopyButton: () => null }))
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ to, children }: { to: string; children?: ReactNode }) => (
+    <a href={to}>{children}</a>
+  ),
+}))
+vi.mock('@/components/ui/button', () => ({
+  Button: ({
+    children,
+    render,
+    onClick,
+  }: {
+    children: ReactNode
+    render?: ReactElement<{ href?: string; to?: string }>
+    onClick?: () => void
+  }) =>
+    render ? (
+      <a href={render.props.href ?? render.props.to}>{children}</a>
+    ) : (
+      <button type='button' onClick={onClick}>
+        {children}
+      </button>
+    ),
+}))
+
+afterEach(() => {
+  cleanup()
+  state.latestDownloads = undefined
+})
+
+describe('simple homepage', () => {
+  it('uses the configured homepage as the landing page in simple style', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    render(<Home />)
+
+    expect(screen.getByRole('heading', { name: /一站式 AI 接入/ })).toBeTruthy()
+    expect(screen.getByText('轻松开始')).toBeTruthy()
+    expect(screen.queryByText('Public footer')).toBeNull()
+    expect(
+      screen.queryByText('Four steps to connect your AI client')
+    ).toBeNull()
+  })
+
+  it('shows configured site information and default cards', () => {
+    render(
+      <SimpleHome
+        config={{
+          ...DEFAULT_HOME_PAGE_STYLE,
+          style: 'simple',
+          apiBase: 'https://example.com/v1',
+          tutorialUrl: 'https://example.com/guide',
+          downloadUrl: 'https://example.com/downloads',
+        }}
+      />
+    )
+    expect(screen.getByText('Example Site')).toBeTruthy()
+    expect(screen.getByText('https://example.com/v1')).toBeTruthy()
+    expect(
+      screen.getByText('Getting started guide', { exact: false })
+    ).toBeTruthy()
+    expect(screen.getByText('Developer documentation')).toBeTruthy()
+    expect(screen.getByText('轻松开始')).toBeTruthy()
+    expect(
+      screen
+        .getByRole('link', { name: /Getting started guide/ })
+        .getAttribute('href')
+    ).toBe('https://example.com/guide')
+    expect(
+      screen
+        .getByRole('link', { name: /Software download/ })
+        .getAttribute('href')
+    ).toBe('https://example.com/downloads')
+    expect(
+      screen
+        .getByRole('link', { name: /Developer documentation/ })
+        .getAttribute('href')
+    ).toBe('/developer-guide')
+  })
+  it('keeps the shared footer on the guide and resource pages', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    render(<SimpleResourcePage page='docs' />)
+    expect(screen.getByText('Public footer')).toBeTruthy()
+  })
+
+  it('shows built-in links and hides cards when unconfigured', () => {
+    render(
+      <SimpleHome
+        config={{
+          ...DEFAULT_HOME_PAGE_STYLE,
+          style: 'simple',
+          card1Title: '',
+          card1Text: '',
+          card2Title: '',
+          card2Text: '',
+          card3Title: '',
+          card3Text: '',
+        }}
+      />
+    )
+    expect(screen.getByText('Software download')).toBeTruthy()
+    expect(screen.queryByText('API BASE')).toBeNull()
+    expect(screen.queryByText('Easy to get started')).toBeNull()
+  })
+})
+
+describe('simple homepage resource pages', () => {
+  it('uses the configured API address in examples and hides these pages in default style', () => {
+    state.status.home_page_style_config = JSON.stringify({
+      style: 'simple',
+      apiBase: 'https://api.example.org/v1',
+    })
+    const view = render(<SimpleResourcePage page='docs' />)
+    expect(screen.getAllByText('https://api.example.org/v1')).toHaveLength(1)
+    expect(
+      screen.getByText(/api.example.org\/v1\/chat\/completions/)
+    ).toBeTruthy()
+    state.status.home_page_style_config = JSON.stringify({ style: 'default' })
+    view.rerender(<SimpleResourcePage page='docs' />)
+    expect(screen.getByText('Not found')).toBeTruthy()
+  })
+
+  it.each(['guide', 'downloads', 'docs'] as const)(
+    'keeps the %s resource page hidden when the original UI is active',
+    (resourcePage) => {
+      state.status.home_page_style_config = JSON.stringify({ style: 'default' })
+      render(<SimpleResourcePage page={resourcePage} />)
+      expect(screen.getByText('Not found')).toBeTruthy()
+      expect(screen.queryByRole('main')).toBeNull()
+    }
+  )
+
+  it('renders packages returned by the automatic official-source lookup', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    state.latestDownloads = {
+      cc_switch: [
+        {
+          id: 'windows-x64',
+          label: 'Windows x64',
+          url: 'https://github.com/farion1231/cc-switch/releases/download/v9/installer.msi',
+        },
+      ],
+      antigravity: [
+        {
+          id: 'windows-x64',
+          label: 'Windows x64',
+          url: 'https://edgedl.me.gvt1.com/antigravity/current.exe',
+        },
+      ],
+    }
+    render(<SimpleResourcePage page='downloads' />)
+    expect(
+      screen.queryByRole('tab', { name: 'Chinese language packs' })
+    ).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }))
+    const windowsLinks = screen.getAllByRole('link', {
+      name: 'Download · Windows x64 ↓',
+    })
+    expect(windowsLinks.map((link) => link.getAttribute('href'))).toEqual(
+      expect.arrayContaining([
+        'https://github.com/farion1231/cc-switch/releases/download/v9/installer.msi',
+        'https://edgedl.me.gvt1.com/antigravity/current.exe',
+      ])
+    )
+  })
+
+  it('shows the four-step guide as a single navigable walkthrough', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    render(<SimpleResourcePage page='guide' />)
+    expect(
+      screen.getByRole('heading', { name: 'Create an account and sign in' })
+    ).toBeTruthy()
+    expect(
+      screen.queryByRole('heading', { name: 'Add funds if needed' })
+    ).toBeNull()
+    expect(
+      screen
+        .getByRole('link', { name: 'Open sign-in page' })
+        .getAttribute('href')
+    ).toBe('/sign-in')
+    fireEvent.click(screen.getByRole('tab', { name: /Add credit/ }))
+    expect(
+      screen.getByRole('heading', { name: 'Add funds if needed' })
+    ).toBeTruthy()
+    expect(
+      screen.queryByRole('heading', { name: 'Create an account and sign in' })
+    ).toBeNull()
+  })
+
+  it('normalizes the configured API address before adding protocol paths', () => {
+    state.status.home_page_style_config = JSON.stringify({
+      style: 'simple',
+      apiBase: 'https://api.example.org/v1beta/?source=guide#example',
+    })
+    render(<SimpleResourcePage page='docs' />)
+    expect(screen.getByText('https://api.example.org/v1')).toBeTruthy()
+    expect(
+      screen
+        .getByRole('link', { name: 'Create an API key' })
+        .getAttribute('href')
+    ).toBe('/keys')
+    expect(
+      screen.getByText(/POST https:\/\/api.example.org\/v1\/messages/)
+    ).toBeTruthy()
+    expect(screen.queryByText(/source=guide/)).toBeNull()
+  })
+
+  it('uses the server proxy links when proxy download mode is selected', () => {
+    state.status.home_page_style_config = JSON.stringify({
+      style: 'simple',
+      downloadMode: 'proxy',
+    })
+    state.latestDownloads = {
+      cc_switch: [
+        { id: 'windows-x64', label: 'Windows x64', url: '/api/home/downloads/file?provider=cc_switch&id=windows-x64' },
+      ],
+      antigravity: [
+        { id: 'windows-x64', label: 'Windows x64', url: '/api/home/downloads/file?provider=antigravity&id=windows-x64' },
+      ],
+    }
+    render(<SimpleResourcePage page='downloads' />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }))
+    const links = screen.getAllByRole('link', { name: 'Download · Windows x64 ↓' })
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(
+      expect.arrayContaining([
+        '/api/home/downloads/file?provider=cc_switch&id=windows-x64',
+        '/api/home/downloads/file?provider=antigravity&id=windows-x64',
+      ])
+    )
+  })
+  it('lets an existing user skip directly to client setup', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    render(<SimpleResourcePage page='guide' />)
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Already have an account? Connect your client',
+      })
+    )
+    expect(
+      screen
+        .getByRole('tab', { name: /Connect client/ })
+        .getAttribute('aria-selected')
+    ).toBe('true')
+    expect(
+      screen.getByRole('heading', { name: 'Install and configure a client' })
+    ).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Previous step/ }))
+    expect(
+      screen.getByRole('heading', { name: 'Create an API key' })
+    ).toBeTruthy()
+  })
+
+  it('does not invent an API address when none is configured', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    render(<SimpleResourcePage page='docs' />)
+    expect(
+      screen.getByText(
+        'The site administrator has not configured the public API address yet.'
+      )
+    ).toBeTruthy()
+    expect(screen.queryByText('cURL example')).toBeNull()
+  })
+})

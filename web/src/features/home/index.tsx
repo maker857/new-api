@@ -23,14 +23,19 @@ import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
 import { RichContent } from '@/components/rich-content'
 import { useTheme } from '@/context/theme-provider'
+import { useStatus } from '@/hooks/use-status'
 import { isLikelyHtml } from '@/lib/content-format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CTA, Features, Hero, HowItWorks, Stats } from './components'
 import { useHomePageContent } from './hooks'
+import { SimpleHome } from './simple-home'
+import { parseHomePageStyle } from './style-config'
 
 export function Home() {
   const { i18n, t } = useTranslation()
+  const { status } = useStatus()
+  const style = parseHomePageStyle(status?.home_page_style_config)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const { resolvedTheme } = useTheme()
   const { auth } = useAuthStore()
@@ -57,6 +62,10 @@ export function Home() {
       syncIframePreferences()
     }
   }, [isUrl, syncIframePreferences])
+
+  if (style.style === 'simple') {
+    return <SimpleHome config={style} />
+  }
 
   if (!isLoaded) {
     return (

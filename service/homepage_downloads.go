@@ -1,0 +1,316 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+)
+
+const homepageDownloadsCacheTTL = time.Hour
+
+var ErrHomepageDownloadNotFound = errors.New("homepage download not found")
+
+type HomepageDownload struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+type HomepageDownloads struct {
+	CCSwitch    []HomepageDownload `json:"cc_switch,omitempty"`
+	Antigravity []HomepageDownload `json:"antigravity,omitempty"`
+}
+
+type homepageDownloadsCache struct {
+	sync.Mutex
+	downloads HomepageDownloads
+	expiresAt time.Time
+}
+
+var latestHomepageDownloads homepageDownloadsCache
+
+var antigravityDownloadPattern = regexp.MustCompile(`https://edgedl\.me\.gvt1\.com/[^"'\\\s<>]+/stable/[^/]+/(windows-x64|windows-arm64|darwin-arm|darwin-x64)/Antigravity%20IDE\.(exe|dmg)`)
+
+func GetHomepageDownloads(ctx context.Context) HomepageDownloads {
+	downloads := getLatestHomepageDownloads(ctx)
+	if getHomepageDownloadMode() != "proxy" {
+		return downloads
+	}
+	return homepageDownloadsWithProxyURLs(downloads)
+}
+
+func getHomepageDownloadMode() string {
+	common.OptionMapRWMutex.RLock()
+	config := common.OptionMap["HomePageStyleConfig"]
+	common.OptionMapRWMutex.RUnlock()
+
+	var settings struct {
+		DownloadMode string `json:"downloadMode"`
+	}
+	if err := common.Unmarshal([]byte(config), &settings); err != nil || settings.DownloadMode != "proxy" {
+		return "direct"
+	}
+	return settings.DownloadMode
+}
+
+func homepageDownloadsWithProxyURLs(downloads HomepageDownloads) HomepageDownloads {
+	proxyPackages := func(provider string, packages []HomepageDownload) []HomepageDownload {
+		proxied := make([]HomepageDownload, len(packages))
+		copy(proxied, packages)
+		for index := range proxied {
+			proxied[index].URL = "/api/home/downloads/file?provider=" + url.QueryEscape(provider) + "&id=" + url.QueryEscape(proxied[index].ID)
+		}
+		return proxied
+	}
+
+	return HomepageDownloads{
+		CCSwitch:    proxyPackages("cc_switch", downloads.CCSwitch),
+		Antigravity: proxyPackages("antigravity", downloads.Antigravity),
+	}
+}
+
+func getLatestHomepageDownloads(ctx context.Context) HomepageDownloads {
+	latestHomepageDownloads.Lock()
+	defer latestHomepageDownloads.Unlock()
+
+	now := time.Now()
+	if !now.Before(latestHomepageDownloads.expiresAt) {
+		client := &http.Client{Timeout: 8 * time.Second}
+		updated := HomepageDownloads{}
+		if packages, err := fetchCCSwitchDownloads(ctx, client); err == nil {
+			updated.CCSwitch = packages
+		} else {
+			updated.CCSwitch = latestHomepageDownloads.downloads.CCSwitch
+		}
+		if packages, err := fetchAntigravityDownloads(ctx, client); err == nil {
+			updated.Antigravity = packages
+		} else {
+			updated.Antigravity = latestHomepageDownloads.downloads.Antigravity
+		}
+		latestHomepageDownloads.downloads = updated
+		latestHomepageDownloads.expiresAt = now.Add(homepageDownloadsCacheTTL)
+	}
+
+	return HomepageDownloads{
+		CCSwitch:    append([]HomepageDownload(nil), latestHomepageDownloads.downloads.CCSwitch...),
+		Antigravity: append([]HomepageDownload(nil), latestHomepageDownloads.downloads.Antigravity...),
+	}
+}
+
+func HomepageDownloadResponse(ctx context.Context, provider, id, rangeHeader string) (*http.Response, string, error) {
+	sourceURL, err := homepageDownloadSourceURL(ctx, provider, id)
+	if err != nil {
+		return nil, "", err
+	}
+	parsedURL, err := url.Parse(sourceURL)
+	if err != nil || parsedURL.Scheme != "https" || !allowedHomepageDownloadHost(provider, parsedURL.Hostname()) {
+		return nil, "", fmt.Errorf("unsupported homepage download source")
+	}
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	request.Header.Set("User-Agent", "new-api-homepage-downloads")
+	if strings.HasPrefix(rangeHeader, "bytes=") {
+		request.Header.Set("Range", rangeHeader)
+	}
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(request *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || request.URL.Scheme != "https" || !allowedHomepageDownloadHost(provider, request.URL.Hostname()) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, "", err
+	}
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		response.Body.Close()
+		return nil, "", fmt.Errorf("homepage download source returned %d", response.StatusCode)
+	}
+
+	filename := path.Base(response.Request.URL.Path)
+	if filename == "." || filename == "/" || filename == "" {
+		filename = provider + "-" + id
+	} else if decoded, decodeErr := url.PathUnescape(filename); decodeErr == nil {
+		filename = decoded
+	}
+	return response, mime.FormatMediaType("attachment", map[string]string{"filename": filename}), nil
+}
+
+func homepageDownloadSourceURL(ctx context.Context, provider, id string) (string, error) {
+	switch provider {
+	case "claude":
+		if target, ok := map[string]string{
+			"windows-x64":   "https://claude.ai/api/desktop/win32/x64/setup/latest/redirect",
+			"windows-arm64": "https://claude.ai/api/desktop/win32/arm64/setup/latest/redirect",
+			"macos":         "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect",
+		}[id]; ok {
+			return target, nil
+		}
+	case "codex":
+		if id == "macos-arm64" {
+			return "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg", nil
+		}
+	case "cc_switch", "antigravity":
+		downloads := getLatestHomepageDownloads(ctx)
+		packages := downloads.CCSwitch
+		if provider == "antigravity" {
+			packages = downloads.Antigravity
+		}
+		for _, download := range packages {
+			if download.ID == id {
+				return download.URL, nil
+			}
+		}
+	}
+	return "", ErrHomepageDownloadNotFound
+}
+
+func allowedHomepageDownloadHost(provider, hostname string) bool {
+	hostname = strings.ToLower(strings.TrimSuffix(hostname, "."))
+	allowedHosts := map[string][]string{
+		"cc_switch":   {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"},
+		"claude":      {"claude.ai", "claude.com", "downloads.claude.ai", "anthropic.com", "anthropic-downloads.s3.amazonaws.com", "claude-desktop-updates.s3.amazonaws.com"},
+		"codex":       {"persistent.oaistatic.com", "openai.com", "oaistatic.com"},
+		"antigravity": {"edgedl.me.gvt1.com", "googleapis.com", "googleusercontent.com"},
+	}
+	for _, allowedHost := range allowedHosts[provider] {
+		if hostname == allowedHost {
+			return true
+		}
+	}
+	return false
+}
+
+func fetchCCSwitchDownloads(ctx context.Context, client *http.Client) ([]HomepageDownload, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/farion1231/cc-switch/releases/latest", nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept", "application/vnd.github+json")
+	request.Header.Set("User-Agent", "new-api-homepage-downloads")
+
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("CC Switch release lookup returned %d", response.StatusCode)
+	}
+
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	return parseCCSwitchRelease(body)
+}
+
+func parseCCSwitchRelease(body []byte) ([]HomepageDownload, error) {
+	var release struct {
+		Draft      bool `json:"draft"`
+		Prerelease bool `json:"prerelease"`
+		Assets     []struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := common.Unmarshal(body, &release); err != nil {
+		return nil, err
+	}
+	if release.Draft || release.Prerelease {
+		return nil, fmt.Errorf("CC Switch latest release is not stable")
+	}
+
+	labelsBySuffix := []struct{ suffix, id, label string }{
+		{"-Windows.msi", "windows-x64", "Windows x64"},
+		{"-Windows-arm64.msi", "windows-arm64", "Windows ARM64"},
+		{"-macOS.dmg", "macos", "macOS"},
+		{"-Linux-x86_64.AppImage", "linux-x64", "Linux x64 (.AppImage)"},
+		{"-Linux-arm64.AppImage", "linux-arm64", "Linux ARM64 (.AppImage)"},
+	}
+	packages := make([]HomepageDownload, 0, len(labelsBySuffix))
+	for _, asset := range release.Assets {
+		for _, platform := range labelsBySuffix {
+			if !strings.HasSuffix(asset.Name, platform.suffix) || !strings.HasPrefix(asset.URL, "https://github.com/farion1231/cc-switch/releases/download/") {
+				continue
+			}
+			packages = append(packages, HomepageDownload{ID: platform.id, Label: platform.label, URL: asset.URL})
+			break
+		}
+	}
+	if len(packages) == 0 {
+		return nil, fmt.Errorf("CC Switch release has no supported installer assets")
+	}
+	return packages, nil
+}
+
+func fetchAntigravityDownloads(ctx context.Context, client *http.Client) ([]HomepageDownload, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://antigravity.google/download/", nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("User-Agent", "Mozilla/5.0 (compatible; new-api-homepage-downloads)")
+
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("Antigravity download page returned %d", response.StatusCode)
+	}
+
+	bodyBytes, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	return parseAntigravityDownloads(bodyBytes)
+}
+
+func parseAntigravityDownloads(body []byte) ([]HomepageDownload, error) {
+	matches := antigravityDownloadPattern.FindAllStringSubmatch(html.UnescapeString(string(body)), -1)
+	labels := map[string]string{
+		"windows-x64":   "Windows x64",
+		"windows-arm64": "Windows ARM64",
+		"darwin-arm":    "macOS Apple Silicon",
+		"darwin-x64":    "macOS Intel",
+	}
+	packages := make([]HomepageDownload, 0, len(labels))
+	seen := make(map[string]struct{}, len(labels))
+	for _, match := range matches {
+		label, ok := labels[match[1]]
+		if !ok {
+			continue
+		}
+		if _, ok := seen[match[1]]; ok {
+			continue
+		}
+		seen[match[1]] = struct{}{}
+		packages = append(packages, HomepageDownload{ID: match[1], Label: label, URL: match[0]})
+	}
+	if len(packages) == 0 {
+		return nil, fmt.Errorf("Antigravity page has no supported installer links")
+	}
+	return packages, nil
+}

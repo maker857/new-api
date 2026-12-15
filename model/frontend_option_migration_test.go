@@ -178,3 +178,30 @@ func TestRetiredThemeOptionIsPersistedButNotPublished(t *testing.T) {
 	_, published := common.OptionMap[retiredThemeOptionKey]
 	assert.False(t, published)
 }
+
+func TestHomePageStyleOptionPersistsAndSwitches(t *testing.T) {
+	db := useFrontendOptionMigrationDB(t)
+	common.OptionMapRWMutex.Lock()
+	previous, existed := common.OptionMap["HomePageStyleConfig"]
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		defer common.OptionMapRWMutex.Unlock()
+		if existed {
+			common.OptionMap["HomePageStyleConfig"] = previous
+		} else {
+			delete(common.OptionMap, "HomePageStyleConfig")
+		}
+	})
+	for _, value := range []string{`{"style":"simple","title":"Example"}`, `{"style":"default","title":"Example"}`} {
+		require.NoError(t, UpdateOption("HomePageStyleConfig", value))
+		assert.Equal(t, value, requireOptionValue(t, db, "HomePageStyleConfig"))
+		common.OptionMapRWMutex.RLock()
+		actual := common.OptionMap["HomePageStyleConfig"]
+		common.OptionMapRWMutex.RUnlock()
+		assert.Equal(t, value, actual)
+	}
+}

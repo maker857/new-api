@@ -31,6 +31,7 @@ const defaultSiteSettings: SiteSettings = {
   Footer: '',
   About: '',
   HomePageContent: '',
+  HomePageStyleConfig: '',
   ServerAddress: '',
   TaskPublicAddress: '',
   'general_setting.docs_link': '',

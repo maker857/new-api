@@ -37,3 +37,14 @@ export async function getHomePageContent(): Promise<HomePageContentResponse> {
   })
   return res.data
 }
+
+export type HomepageDownload = { id: string; label: string; url: string }
+export type HomepageDownloads = {
+  cc_switch?: HomepageDownload[]
+  antigravity?: HomepageDownload[]
+}
+
+export async function getHomepageDownloads(): Promise<HomepageDownloads> {
+  const response = await api.get('/api/home/downloads')
+  return response.data
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
@@ -38,6 +39,44 @@ func TestStatus(c *gin.Context) {
 	return
 }
 
+func GetHomepageDownloads(c *gin.Context) {
+	c.JSON(http.StatusOK, service.GetHomepageDownloads(c.Request.Context()))
+}
+
+func ProxyHomepageDownload(c *gin.Context) {
+	response, contentDisposition, err := service.HomepageDownloadResponse(
+		c.Request.Context(),
+		c.Query("provider"),
+		c.Query("id"),
+		c.GetHeader("Range"),
+	)
+	if err != nil {
+		if errors.Is(err, service.ErrHomepageDownloadNotFound) {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.AbortWithStatus(http.StatusBadGateway)
+		return
+	}
+	defer response.Body.Close()
+
+	c.Header("Content-Disposition", contentDisposition)
+	for _, name := range []string{
+		"Accept-Ranges",
+		"Content-Length",
+		"Content-Range",
+		"Content-Type",
+		"ETag",
+		"Last-Modified",
+	} {
+		if value := response.Header.Get(name); value != "" {
+			c.Header(name, value)
+		}
+	}
+	c.Status(response.StatusCode)
+	_, _ = io.Copy(c.Writer, response.Body)
+}
+
 func GetStatus(c *gin.Context) {
 
 	cs := console_setting.GetConsoleSetting()
@@ -62,6 +101,7 @@ func GetStatus(c *gin.Context) {
 		"telegram_oauth_configured":   oauth.TelegramConfigurationError() == nil,
 		"telegram_bot_name":           common.TelegramBotName,
 		"theme":                       "default",
+		"home_page_style_config":      common.OptionMap["HomePageStyleConfig"],
 		"system_name":                 common.SystemName,
 		"logo":                        common.Logo,
 		"footer_html":                 common.Footer,

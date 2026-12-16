@@ -24,6 +24,27 @@ func TestParseCCSwitchReleaseRejectsDraftAndMissingAssets(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestCCSwitchDownloadsForReleasePageBuildsInstallerURLsFromStableTag(t *testing.T) {
+	packages, err := ccSwitchDownloadsForReleasePage("https://github.com/farion1231/cc-switch/releases/tag/v4.0.56")
+	require.NoError(t, err)
+	require.Len(t, packages, 5)
+	require.Equal(t, HomepageDownload{
+		ID:    "windows-x64",
+		Label: "Windows x64",
+		URL:   "https://github.com/farion1231/cc-switch/releases/download/v4.0.56/CC-Switch-v4.0.56-Windows.msi",
+	}, packages[0])
+
+	for _, location := range []string{
+		"",
+		"https://github.com/farion1231/cc-switch/releases",
+		"https://github.com/farion1231/cc-switch/releases/tag/v4.1.0-beta",
+		"https://github.com/evil/cc-switch/releases/tag/v4.0.56",
+	} {
+		_, err := ccSwitchDownloadsForReleasePage(location)
+		require.Error(t, err, location)
+	}
+}
+
 func TestParseAntigravityDownloadsFindsCurrentOfficialPackages(t *testing.T) {
 	body := []byte(`https://edgedl.me.gvt1.com/edgedl/release2/a/stable/3.4.5/windows-x64/Antigravity%20IDE.exe https://edgedl.me.gvt1.com/edgedl/release2/a/stable/3.4.5/windows-arm64/Antigravity%20IDE.exe https://edgedl.me.gvt1.com/edgedl/release2/a/stable/3.4.5/darwin-arm/Antigravity%20IDE.dmg https://edgedl.me.gvt1.com/edgedl/release2/a/stable/3.4.5/darwin-x64/Antigravity%20IDE.dmg`)
 

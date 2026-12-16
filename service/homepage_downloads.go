@@ -18,7 +18,12 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
-const homepageDownloadsCacheTTL = time.Hour
+const (
+	homepageDownloadsCacheTTL = time.Hour
+	// A failed lookup with nothing cached is retried sooner so one outage or
+	// rate-limited window does not hide the packages for a full hour.
+	homepageDownloadsRetryTTL = 5 * time.Minute
+)
 
 var ErrHomepageDownloadNotFound = errors.New("homepage download not found")
 
@@ -70,6 +75,9 @@ func getLatestHomepageDownloads(ctx context.Context) HomepageDownloads {
 		}
 		latestHomepageDownloads.downloads = updated
 		latestHomepageDownloads.expiresAt = now.Add(homepageDownloadsCacheTTL)
+		if len(updated.CCSwitch) == 0 || len(updated.Antigravity) == 0 {
+			latestHomepageDownloads.expiresAt = now.Add(homepageDownloadsRetryTTL)
+		}
 	}
 
 	return HomepageDownloads{
@@ -255,19 +263,61 @@ func fetchCCSwitchDownloads(ctx context.Context, client *http.Client) ([]Homepag
 	request.Header.Set("User-Agent", "new-api-homepage-downloads")
 
 	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("CC Switch release lookup returned %d", response.StatusCode)
+	if err == nil {
+		defer response.Body.Close()
+		if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+			body, readErr := io.ReadAll(response.Body)
+			if readErr != nil {
+				return nil, readErr
+			}
+			return parseCCSwitchRelease(body)
+		}
 	}
 
-	body, err := io.ReadAll(response.Body)
+	// The anonymous GitHub API allows 60 requests an hour per IP, which a
+	// shared egress IP exhausts quickly. The releases/latest page redirect is
+	// not counted against that limit and names the latest stable tag, and the
+	// installer names follow a fixed pattern under that tag.
+	tagRequest, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://github.com/farion1231/cc-switch/releases/latest", nil)
 	if err != nil {
 		return nil, err
 	}
-	return parseCCSwitchRelease(body)
+	tagRequest.Header.Set("User-Agent", "new-api-homepage-downloads")
+	tagClient := *client
+	tagClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	tagResponse, err := tagClient.Do(tagRequest)
+	if err != nil {
+		return nil, err
+	}
+	tagResponse.Body.Close()
+	return ccSwitchDownloadsForReleasePage(tagResponse.Header.Get("Location"))
+}
+
+var ccSwitchReleaseTagPattern = regexp.MustCompile(`^https://github\.com/farion1231/cc-switch/releases/tag/(v[0-9]+(?:\.[0-9]+)*)$`)
+
+var ccSwitchPackages = []struct{ suffix, id, label string }{
+	{"-Windows.msi", "windows-x64", "Windows x64"},
+	{"-Windows-arm64.msi", "windows-arm64", "Windows ARM64"},
+	{"-macOS.dmg", "macos", "macOS"},
+	{"-Linux-x86_64.AppImage", "linux-x64", "Linux x64 (.AppImage)"},
+	{"-Linux-arm64.AppImage", "linux-arm64", "Linux ARM64 (.AppImage)"},
+}
+
+func ccSwitchDownloadsForReleasePage(location string) ([]HomepageDownload, error) {
+	match := ccSwitchReleaseTagPattern.FindStringSubmatch(location)
+	if match == nil {
+		return nil, fmt.Errorf("CC Switch latest release redirect is not a stable tag")
+	}
+	tag := match[1]
+	packages := make([]HomepageDownload, 0, len(ccSwitchPackages))
+	for _, platform := range ccSwitchPackages {
+		packages = append(packages, HomepageDownload{
+			ID:    platform.id,
+			Label: platform.label,
+			URL:   "https://github.com/farion1231/cc-switch/releases/download/" + tag + "/CC-Switch-" + tag + platform.suffix,
+		})
+	}
+	return packages, nil
 }
 
 func parseCCSwitchRelease(body []byte) ([]HomepageDownload, error) {
@@ -286,16 +336,9 @@ func parseCCSwitchRelease(body []byte) ([]HomepageDownload, error) {
 		return nil, fmt.Errorf("CC Switch latest release is not stable")
 	}
 
-	labelsBySuffix := []struct{ suffix, id, label string }{
-		{"-Windows.msi", "windows-x64", "Windows x64"},
-		{"-Windows-arm64.msi", "windows-arm64", "Windows ARM64"},
-		{"-macOS.dmg", "macos", "macOS"},
-		{"-Linux-x86_64.AppImage", "linux-x64", "Linux x64 (.AppImage)"},
-		{"-Linux-arm64.AppImage", "linux-arm64", "Linux ARM64 (.AppImage)"},
-	}
-	packages := make([]HomepageDownload, 0, len(labelsBySuffix))
+	packages := make([]HomepageDownload, 0, len(ccSwitchPackages))
 	for _, asset := range release.Assets {
-		for _, platform := range labelsBySuffix {
+		for _, platform := range ccSwitchPackages {
 			if !strings.HasSuffix(asset.Name, platform.suffix) || !strings.HasPrefix(asset.URL, "https://github.com/farion1231/cc-switch/releases/download/") {
 				continue
 			}

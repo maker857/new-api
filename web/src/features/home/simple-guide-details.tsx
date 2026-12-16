@@ -28,6 +28,7 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion'
+import { useAuthStore } from '@/stores/auth-store'
 
 export function SimpleGuideDetails({
   step,
@@ -39,6 +40,7 @@ export function SimpleGuideDetails({
   apiBase?: string
 }) {
   const { t } = useTranslation()
+  const isAuthenticated = useAuthStore((s) => Boolean(s.auth.user))
   if (step === undefined) {
     return (
       <Accordion className='space-y-3'>
@@ -83,9 +85,14 @@ export function SimpleGuideDetails({
     t('Create an API key'),
     t('Connect your client'),
   ]
-  const routes = ['/sign-in', '/wallet', '/keys', '/developer-guide'] as const
+  const routes = [
+    isAuthenticated ? '/dashboard' : '/sign-in',
+    '/wallet',
+    '/keys',
+    '/developer-guide',
+  ] as const
   const titles = [
-    t('Open sign-in page'),
+    isAuthenticated ? t('Go to Dashboard') : t('Open sign-in page'),
     t('Open wallet'),
     t('Create an API key'),
     t('Developer documentation'),
@@ -253,13 +260,24 @@ export function SimpleGuideDetails({
             <CopyButton value={apiBase} />
           </div>
         )}
-        <Link
-          to={routes[step]}
-          className='mt-4 inline-flex min-h-10 w-fit items-center gap-2 rounded-lg bg-[#c75f3e] px-3 py-2 text-xs font-semibold text-white hover:bg-[#a94b2d]'
-        >
-          {titles[step]}
-          <ArrowRight aria-hidden='true' className='size-3.5' />
-        </Link>
+        <div className='mt-4 flex flex-wrap gap-2'>
+          <Link
+            to={routes[step]}
+            className='inline-flex min-h-10 w-fit items-center gap-2 rounded-lg bg-[#c75f3e] px-3 py-2 text-xs font-semibold text-white hover:bg-[#a94b2d]'
+          >
+            {titles[step]}
+            <ArrowRight aria-hidden='true' className='size-3.5' />
+          </Link>
+          {step === 0 && !isAuthenticated && (
+            <Link
+              to='/sign-up'
+              className='inline-flex min-h-10 w-fit items-center gap-2 rounded-lg border border-[#c75f3e] px-3 py-2 text-xs font-semibold text-[#b94e2d] hover:bg-[#f9ede8] dark:text-[#f29d7c] dark:hover:bg-[#493025]'
+            >
+              {t('Open sign-up page')}
+              <ArrowRight aria-hidden='true' className='size-3.5' />
+            </Link>
+          )}
+        </div>
       </div>
     </div>
   )

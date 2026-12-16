@@ -37,6 +37,7 @@ const state = vi.hoisted(() => ({
         antigravity?: { id: string; label: string; url: string }[]
       }
     | undefined,
+  authUser: null as { id: number } | null,
 }))
 
 vi.mock('@tanstack/react-query', async (importOriginal) => ({
@@ -51,7 +52,10 @@ vi.mock('@/context/theme-provider', () => ({
   useTheme: () => ({ resolvedTheme: 'light' }),
 }))
 vi.mock('@/stores/auth-store', () => ({
-  useAuthStore: () => ({ auth: { user: null } }),
+  useAuthStore: (selector?: (store: unknown) => unknown) => {
+    const store = { auth: { user: state.authUser } }
+    return selector ? selector(store) : store
+  },
 }))
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -104,6 +108,7 @@ vi.mock('@/components/ui/button', () => ({
 afterEach(() => {
   cleanup()
   state.latestDownloads = undefined
+  state.authUser = null
 })
 
 describe('simple homepage', () => {
@@ -258,6 +263,17 @@ describe('simple homepage resource pages', () => {
         .getByRole('link', { name: 'Open sign-in page' })
         .getAttribute('href')
     ).toBe('/sign-in')
+    expect(
+      screen
+        .getByRole('link', { name: 'Open sign-up page' })
+        .getAttribute('href')
+    ).toBe('/sign-up')
+    expect(
+      screen
+        .getByRole('link', { name: 'Create an account' })
+        .getAttribute('href')
+    ).toBe('/sign-up')
+    expect(screen.queryByRole('link', { name: /↗/ })).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: /Add credit/ }))
     expect(
       screen.getByRole('heading', { name: 'Add funds if needed' })
@@ -265,6 +281,26 @@ describe('simple homepage resource pages', () => {
     expect(
       screen.queryByRole('heading', { name: 'Create an account and sign in' })
     ).toBeNull()
+  })
+
+  it('sends signed-in users from the account step straight to the dashboard', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    state.authUser = { id: 7 }
+    render(<SimpleResourcePage page='guide' />)
+    const dashboardLinks = screen.getAllByRole('link', {
+      name: /Go to Dashboard/,
+    })
+    expect(dashboardLinks.length).toBeGreaterThan(0)
+    for (const link of dashboardLinks) {
+      expect(link.getAttribute('href')).toBe('/dashboard')
+    }
+    expect(
+      screen
+        .queryAllByRole('link')
+        .filter((link) =>
+          ['/sign-in', '/sign-up'].includes(link.getAttribute('href') ?? '')
+        )
+    ).toEqual([])
   })
 
   it('normalizes the configured API address before adding protocol paths', () => {

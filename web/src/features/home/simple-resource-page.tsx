@@ -39,6 +39,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { NotFoundError } from '@/features/errors/not-found-error'
 import { useStatus } from '@/hooks/use-status'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getHomepageDownloads } from './api'
 import { SimpleGuideDetails } from './simple-guide-details'
@@ -59,6 +60,10 @@ export function SimpleResourcePage({
   page: 'guide' | 'downloads' | 'docs'
 }) {
   const { t } = useTranslation()
+  // Signed-in users skip /sign-in: its guard only re-checks the session and
+  // then redirects, which leaves the click waiting on that round trip.
+  const isAuthenticated = useAuthStore((s) => Boolean(s.auth.user))
+  const accountHref = isAuthenticated ? '/dashboard' : '/sign-in'
   const [guideTab, setGuideTab] = useState('steps')
   const [guideStep, setGuideStep] = useState('0')
   const [downloadProduct, setDownloadProduct] = useState('claude')
@@ -125,8 +130,8 @@ print(response.choices[0].message.content)`
           'If you already have an account, sign in and continue to the next step.'
         ),
       ],
-      href: '/sign-in',
-      action: t('Open sign-in page'),
+      href: accountHref,
+      action: isAuthenticated ? t('Go to Dashboard') : t('Open sign-in page'),
     },
     {
       shortTitle: t('Add credit'),
@@ -301,8 +306,13 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                     'Usage is billed according to your account and model settings.'
                   )}{' '}
                   ·{' '}
-                  <Link to='/sign-in' className='underline'>
-                    {t('Create an account')}
+                  <Link
+                    to={isAuthenticated ? '/dashboard' : '/sign-up'}
+                    className='underline'
+                  >
+                    {isAuthenticated
+                      ? t('Go to Dashboard')
+                      : t('Create an account')}
                   </Link>{' '}
                   ·{' '}
                   <Link to='/models' className='underline'>
@@ -372,12 +382,16 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                               {selectedStep.text}
                             </p>
                           </div>
-                          <Button
-                            className='shrink-0 rounded-xl bg-[#c75f3e] text-white hover:bg-[#a94b2d]'
-                            render={<Link to={selectedStep.href} />}
-                          >
-                            {selectedStep.action} ↗
-                          </Button>
+                          {/* The account step keeps its sign-in and sign-up
+                              actions in the details card below. */}
+                          {guideStep !== '0' && (
+                            <Button
+                              className='shrink-0 rounded-xl bg-[#c75f3e] text-white hover:bg-[#a94b2d]'
+                              render={<Link to={selectedStep.href} />}
+                            >
+                              {selectedStep.action} ↗
+                            </Button>
+                          )}
                         </div>
                         <SimpleGuideDetails
                           step={Number(guideStep)}

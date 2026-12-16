@@ -74,6 +74,9 @@ const authClient = axios.create({
     // no-store forbids storage; no-cache also revalidates any older cached response.
     'Cache-Control': 'no-cache, no-store',
   },
+  // Route guards await this refresh while holding a cross-tab lock. A stalled
+  // connection must end as a transient error instead of freezing navigation.
+  timeout: 15_000,
 })
 
 const refreshRaceDelays = [80, 200, 500] as const

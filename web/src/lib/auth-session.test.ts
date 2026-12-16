@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient } from '@tanstack/react-query'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { useAuthStore, type AuthBundle } from '../stores/auth-store'
 import {
@@ -322,5 +322,36 @@ describe('authentication session coordination', () => {
     expect(queryClient.getQueryData(['account', bundle.user.id])).toBe(
       undefined
     )
+  })
+})
+
+describe('authentication refresh transport', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  test('a stalled refresh request ends as a transient error instead of hanging navigation', async () => {
+    vi.useFakeTimers()
+    vi.resetModules()
+    // Simulate a connection that never answers until the client aborts it.
+    vi.stubGlobal(
+      'fetch',
+      (_input: unknown, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(init.signal?.reason)
+          )
+        })
+    )
+    const axios = (await import('axios')).default
+    axios.defaults.adapter = 'fetch'
+    const { refreshAuthentication } = await import('./auth-session')
+
+    const outcome = refreshAuthentication()
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    await expect(outcome).resolves.toMatchObject({ kind: 'transient_error' })
   })
 })

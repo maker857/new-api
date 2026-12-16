@@ -162,7 +162,7 @@ func homepageDownloadSourceURL(ctx context.Context, provider, id string) (string
 		if platform == "darwin/universal" {
 			return "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect", nil
 		}
-		return "https://claude.ai/api/desktop/" + platform + "/msix/latest/redirect", nil
+		return "https://claude.ai/api/desktop/" + platform + "/offline/latest/redirect", nil
 	case "codex":
 		if target, ok := map[string]string{
 			"macos-arm64": "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg",
@@ -243,13 +243,14 @@ func claudeInstallerURL(ctx context.Context, platform string) (string, error) {
 		if match == nil || match[1] != release.Version {
 			break
 		}
-		base := "https://downloads.claude.ai/releases/" + platform + "/" + match[1] + "/"
 		if platform == "darwin/universal" {
-			return base + "Claude-" + match[2] + ".dmg", nil
+			return "https://downloads.claude.ai/releases/" + platform + "/" + match[1] + "/Claude-" + match[2] + ".dmg", nil
 		}
-		// The Windows ClaudeSetup exe is an online stub that fetches the app
-		// at install time; the MSIX next to it is the complete package.
-		return base + "Claude-" + match[2] + ".msix", nil
+		// The Windows ClaudeSetup exe is an online stub, and the standard MSIX
+		// still downloads the Cowork VM and Claude Code on first use. The
+		// offline MSIX bundles both, so it installs and runs without reaching
+		// Anthropic's download hosts.
+		return "https://downloads.claude.ai/releases-offline/" + platform + "/" + match[1] + "/Claude-" + match[2] + "-offline.msix", nil
 	}
 	return "", fmt.Errorf("Claude release feed has no usable current release")
 }

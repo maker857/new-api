@@ -203,12 +203,12 @@ print(response.choices[0].message.content)`
         {
           id: 'windows-x64',
           label: 'Windows x64',
-          url: 'https://claude.ai/api/desktop/win32/x64/msix/latest/redirect',
+          url: 'https://claude.ai/api/desktop/win32/x64/offline/latest/redirect',
         },
         {
           id: 'windows-arm64',
           label: 'Windows ARM64',
-          url: 'https://claude.ai/api/desktop/win32/arm64/msix/latest/redirect',
+          url: 'https://claude.ai/api/desktop/win32/arm64/offline/latest/redirect',
         },
         {
           id: 'macos',

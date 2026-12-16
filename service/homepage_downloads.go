@@ -43,42 +43,11 @@ var latestHomepageDownloads homepageDownloadsCache
 
 var antigravityDownloadPattern = regexp.MustCompile(`https://edgedl\.me\.gvt1\.com/[^"'\\\s<>]+/stable/[^/]+/(windows-x64|windows-arm64|darwin-arm|darwin-x64)/Antigravity%20IDE\.(exe|dmg)`)
 
+// GetHomepageDownloads returns the publisher URLs. The frontend picks the
+// proxy or direct link from the current download mode, so a cached response
+// never carries links for a mode the administrator has since switched away from.
 func GetHomepageDownloads(ctx context.Context) HomepageDownloads {
-	downloads := getLatestHomepageDownloads(ctx)
-	if getHomepageDownloadMode() != "proxy" {
-		return downloads
-	}
-	return homepageDownloadsWithProxyURLs(downloads)
-}
-
-func getHomepageDownloadMode() string {
-	common.OptionMapRWMutex.RLock()
-	config := common.OptionMap["HomePageStyleConfig"]
-	common.OptionMapRWMutex.RUnlock()
-
-	var settings struct {
-		DownloadMode string `json:"downloadMode"`
-	}
-	if err := common.Unmarshal([]byte(config), &settings); err != nil || settings.DownloadMode != "proxy" {
-		return "direct"
-	}
-	return settings.DownloadMode
-}
-
-func homepageDownloadsWithProxyURLs(downloads HomepageDownloads) HomepageDownloads {
-	proxyPackages := func(provider string, packages []HomepageDownload) []HomepageDownload {
-		proxied := make([]HomepageDownload, len(packages))
-		copy(proxied, packages)
-		for index := range proxied {
-			proxied[index].URL = "/api/home/downloads/file?provider=" + url.QueryEscape(provider) + "&id=" + url.QueryEscape(proxied[index].ID)
-		}
-		return proxied
-	}
-
-	return HomepageDownloads{
-		CCSwitch:    proxyPackages("cc_switch", downloads.CCSwitch),
-		Antigravity: proxyPackages("antigravity", downloads.Antigravity),
-	}
+	return getLatestHomepageDownloads(ctx)
 }
 
 func getLatestHomepageDownloads(ctx context.Context) HomepageDownloads {
@@ -148,11 +117,20 @@ func HomepageDownloadResponse(ctx context.Context, provider, id, rangeHeader str
 		return nil, "", fmt.Errorf("homepage download source returned %d", response.StatusCode)
 	}
 
-	filename := path.Base(response.Request.URL.Path)
-	if filename == "." || filename == "/" || filename == "" {
+	// Storage hosts such as GitHub release assets serve files under opaque
+	// object names, so the publisher's Content-Disposition name wins.
+	filename := ""
+	if _, params, parseErr := mime.ParseMediaType(response.Header.Get("Content-Disposition")); parseErr == nil {
+		filename = path.Base(strings.ReplaceAll(params["filename"], "\\", "/"))
+	}
+	if filename == "" || filename == "." || filename == "/" {
+		filename = path.Base(response.Request.URL.Path)
+		if decoded, decodeErr := url.PathUnescape(filename); decodeErr == nil {
+			filename = decoded
+		}
+	}
+	if filename == "" || filename == "." || filename == "/" {
 		filename = provider + "-" + id
-	} else if decoded, decodeErr := url.PathUnescape(filename); decodeErr == nil {
-		filename = decoded
 	}
 	return response, mime.FormatMediaType("attachment", map[string]string{"filename": filename}), nil
 }
@@ -160,16 +138,29 @@ func HomepageDownloadResponse(ctx context.Context, provider, id, rangeHeader str
 func homepageDownloadSourceURL(ctx context.Context, provider, id string) (string, error) {
 	switch provider {
 	case "claude":
-		if target, ok := map[string]string{
-			"windows-x64":   "https://claude.ai/api/desktop/win32/x64/setup/latest/redirect",
-			"windows-arm64": "https://claude.ai/api/desktop/win32/arm64/setup/latest/redirect",
-			"macos":         "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect",
-		}[id]; ok {
+		platform, ok := map[string]string{
+			"windows-x64":   "win32/x64",
+			"windows-arm64": "win32/arm64",
+			"macos":         "darwin/universal",
+		}[id]
+		if !ok {
+			break
+		}
+		// claude.ai sits behind a bot check that rejects many server IPs, so
+		// the installer is located through the release feed on downloads.claude.ai.
+		if target, err := claudeInstallerURL(ctx, platform); err == nil {
 			return target, nil
 		}
+		if platform == "darwin/universal" {
+			return "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect", nil
+		}
+		return "https://claude.ai/api/desktop/" + platform + "/setup/latest/redirect", nil
 	case "codex":
-		if id == "macos-arm64" {
-			return "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg", nil
+		if target, ok := map[string]string{
+			"macos-arm64": "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg",
+			"windows-x64": "https://get.microsoft.com/installer/download/9PLM9XGG6VKS",
+		}[id]; ok {
+			return target, nil
 		}
 	case "cc_switch", "antigravity":
 		downloads := getLatestHomepageDownloads(ctx)
@@ -191,7 +182,7 @@ func allowedHomepageDownloadHost(provider, hostname string) bool {
 	allowedHosts := map[string][]string{
 		"cc_switch":   {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"},
 		"claude":      {"claude.ai", "claude.com", "downloads.claude.ai", "anthropic.com", "anthropic-downloads.s3.amazonaws.com", "claude-desktop-updates.s3.amazonaws.com"},
-		"codex":       {"persistent.oaistatic.com", "openai.com", "oaistatic.com"},
+		"codex":       {"persistent.oaistatic.com", "openai.com", "oaistatic.com", "get.microsoft.com"},
 		"antigravity": {"edgedl.me.gvt1.com", "googleapis.com", "googleusercontent.com"},
 	}
 	for _, allowedHost := range allowedHosts[provider] {
@@ -200,6 +191,57 @@ func allowedHomepageDownloadHost(provider, hostname string) bool {
 		}
 	}
 	return false
+}
+
+var claudeReleaseBuildPattern = regexp.MustCompile(`^https://downloads\.claude\.ai/releases/darwin/universal/([0-9][0-9.]*)/Claude-([0-9a-f]{40})\.zip$`)
+
+// claudeInstallerURL builds the installer URL for a platform from the macOS
+// release feed; every platform shares the version and build hash it lists.
+func claudeInstallerURL(ctx context.Context, platform string) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://downloads.claude.ai/releases/darwin/universal/RELEASES.json", nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("User-Agent", "new-api-homepage-downloads")
+	response, err := (&http.Client{Timeout: 8 * time.Second}).Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Claude release feed returned %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	var feed struct {
+		CurrentRelease string `json:"currentRelease"`
+		Releases       []struct {
+			Version  string `json:"version"`
+			UpdateTo struct {
+				URL string `json:"url"`
+			} `json:"updateTo"`
+		} `json:"releases"`
+	}
+	if err := common.Unmarshal(body, &feed); err != nil {
+		return "", err
+	}
+	for _, release := range feed.Releases {
+		if release.Version != feed.CurrentRelease {
+			continue
+		}
+		match := claudeReleaseBuildPattern.FindStringSubmatch(release.UpdateTo.URL)
+		if match == nil || match[1] != release.Version {
+			break
+		}
+		base := "https://downloads.claude.ai/releases/" + platform + "/" + match[1] + "/"
+		if platform == "darwin/universal" {
+			return base + "Claude-" + match[2] + ".dmg", nil
+		}
+		return base + "ClaudeSetup-" + match[2] + ".exe", nil
+	}
+	return "", fmt.Errorf("Claude release feed has no usable current release")
 }
 
 func fetchCCSwitchDownloads(ctx context.Context, client *http.Client) ([]HomepageDownload, error) {

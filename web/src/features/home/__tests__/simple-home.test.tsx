@@ -33,8 +33,8 @@ const state = vi.hoisted(() => ({
   },
   latestDownloads: undefined as
     | {
-        cc_switch?: { label: string; url: string }[]
-        antigravity?: { label: string; url: string }[]
+        cc_switch?: { id: string; label: string; url: string }[]
+        antigravity?: { id: string; label: string; url: string }[]
       }
     | undefined,
 }))
@@ -201,7 +201,9 @@ describe('simple homepage resource pages', () => {
   it.each(['guide', 'downloads', 'docs'] as const)(
     'keeps the %s resource page hidden when the original UI is active',
     (resourcePage) => {
-      state.status.home_page_style_config = JSON.stringify({ style: 'default' })
+      state.status.home_page_style_config = JSON.stringify({
+        style: 'default',
+      })
       render(<SimpleResourcePage page={resourcePage} />)
       expect(screen.getByText('Not found')).toBeTruthy()
       expect(screen.queryByRole('main')).toBeNull()
@@ -283,29 +285,45 @@ describe('simple homepage resource pages', () => {
     expect(screen.queryByText(/source=guide/)).toBeNull()
   })
 
-  it('uses the server proxy links when proxy download mode is selected', () => {
+  it('builds proxy links from publisher URLs when proxy download mode is selected', () => {
     state.status.home_page_style_config = JSON.stringify({
       style: 'simple',
       downloadMode: 'proxy',
     })
     state.latestDownloads = {
       cc_switch: [
-        { id: 'windows-x64', label: 'Windows x64', url: '/api/home/downloads/file?provider=cc_switch&id=windows-x64' },
+        {
+          id: 'windows-x64',
+          label: 'Windows x64',
+          url: 'https://github.com/farion1231/cc-switch/releases/download/v1/CC-Switch-v1-Windows.msi',
+        },
       ],
       antigravity: [
-        { id: 'windows-x64', label: 'Windows x64', url: '/api/home/downloads/file?provider=antigravity&id=windows-x64' },
+        {
+          id: 'windows-x64',
+          label: 'Windows x64',
+          url: 'https://edgedl.me.gvt1.com/antigravity/current.exe',
+        },
       ],
     }
     render(<SimpleResourcePage page='downloads' />)
     fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }))
-    const links = screen.getAllByRole('link', { name: 'Download · Windows x64 ↓' })
-    expect(links.map((link) => link.getAttribute('href'))).toEqual(
-      expect.arrayContaining([
-        '/api/home/downloads/file?provider=cc_switch&id=windows-x64',
-        '/api/home/downloads/file?provider=antigravity&id=windows-x64',
-      ])
-    )
+    expect(
+      screen
+        .getAllByRole('link', { name: 'Download · Windows x64 ↓' })
+        .map((link) => link.getAttribute('href'))
+    ).toEqual([
+      '/api/home/downloads/file?provider=cc_switch&id=windows-x64',
+      '/api/home/downloads/file?provider=antigravity&id=windows-x64',
+    ])
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+    expect(
+      screen
+        .getAllByRole('link', { name: 'Download · Windows x64 ↓' })
+        .map((link) => link.getAttribute('href'))
+    ).toContain('/api/home/downloads/file?provider=codex&id=windows-x64')
   })
+
   it('lets an existing user skip directly to client setup', () => {
     state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
     render(<SimpleResourcePage page='guide' />)

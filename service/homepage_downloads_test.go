@@ -45,10 +45,8 @@ func TestHomepageDownloadSourceURLUsesAllowlistedPlatformMappings(t *testing.T) 
 		id       string
 		want     string
 	}{
-		{"claude", "windows-x64", "https://claude.ai/api/desktop/win32/x64/setup/latest/redirect"},
-		{"claude", "windows-arm64", "https://claude.ai/api/desktop/win32/arm64/setup/latest/redirect"},
-		{"claude", "macos", "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect"},
 		{"codex", "macos-arm64", "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg"},
+		{"codex", "windows-x64", "https://get.microsoft.com/installer/download/9PLM9XGG6VKS"},
 	}
 
 	for _, test := range tests {
@@ -61,14 +59,6 @@ func TestHomepageDownloadSourceURLUsesAllowlistedPlatformMappings(t *testing.T) 
 	require.ErrorIs(t, err, ErrHomepageDownloadNotFound)
 	_, err = homepageDownloadSourceURL(t.Context(), "unknown", "any")
 	require.ErrorIs(t, err, ErrHomepageDownloadNotFound)
-}
-
-func TestHomepageDownloadsProxyURLsPreservePlatformIDs(t *testing.T) {
-	downloads := HomepageDownloads{Antigravity: []HomepageDownload{{ID: "windows-x64", Label: "Windows x64", URL: "https://edgedl.me.gvt1.com/file.exe"}}}
-	proxied := homepageDownloadsWithProxyURLs(downloads)
-	require.Equal(t, "/api/home/downloads/file?provider=antigravity&id=windows-x64", proxied.Antigravity[0].URL)
-	require.Equal(t, "windows-x64", proxied.Antigravity[0].ID)
-	require.Equal(t, "https://edgedl.me.gvt1.com/file.exe", downloads.Antigravity[0].URL)
 }
 
 func TestHomepageDownloadHostAllowlistRequiresExactHTTPSHosts(t *testing.T) {

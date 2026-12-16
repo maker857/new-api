@@ -225,6 +225,11 @@ print(response.choices[0].message.content)`
           label: 'macOS Apple Silicon',
           url: 'https://persistent.oaistatic.com/codex-app-prod/Codex.dmg',
         },
+        {
+          id: 'windows-x64',
+          label: 'Windows x64',
+          url: 'https://get.microsoft.com/installer/download/9PLM9XGG6VKS',
+        },
       ],
     },
     {
@@ -531,13 +536,9 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                           {matchedPackages.length > 0 ? (
                             <div className='flex shrink-0 flex-wrap gap-2'>
                               {matchedPackages.map((entry) => {
-                                const provider =
-                                  item.id === 'claude' || item.id === 'codex'
-                                    ? item.id
-                                    : undefined
                                 const href =
-                                  config.downloadMode === 'proxy' && provider
-                                    ? `/api/home/downloads/file?provider=${provider}&id=${entry.id}`
+                                  config.downloadMode === 'proxy'
+                                    ? `/api/home/downloads/file?provider=${encodeURIComponent(item.id)}&id=${encodeURIComponent(entry.id)}`
                                     : entry.url
                                 return (
                                   <Button

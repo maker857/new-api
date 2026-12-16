@@ -506,15 +506,20 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                       if (item.id === 'antigravity') {
                         packages = latestDownloads?.antigravity ?? []
                       }
-                      const matchedPackages = packages.filter((entry) =>
-                        matchesPlatform(entry.label)
-                      )
+                      // Most users run x64, so it goes first; ARM64 follows.
+                      const matchedPackages = packages
+                        .filter((entry) => matchesPlatform(entry.label))
+                        .sort(
+                          (a, b) =>
+                            Number(/arm64/i.test(a.label)) -
+                            Number(/arm64/i.test(b.label))
+                        )
                       return (
                         <section
                           key={item.id}
-                          className='flex flex-col justify-between gap-4 rounded-2xl border border-[#e7dfd1] bg-[#f4f1e9] p-4 sm:flex-row sm:items-center dark:border-[#494339] dark:bg-[#242320]'
+                          className='flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#e7dfd1] bg-[#f4f1e9] p-4 dark:border-[#494339] dark:bg-[#242320]'
                         >
-                          <div className='min-w-0'>
+                          <div className='min-w-0 flex-1 basis-52'>
                             <p
                               className={`text-xs font-semibold ${accentClass}`}
                             >
@@ -534,7 +539,7 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                             </p>
                           </div>
                           {matchedPackages.length > 0 ? (
-                            <div className='flex shrink-0 flex-wrap gap-2'>
+                            <div className='flex flex-wrap gap-2'>
                               {matchedPackages.map((entry) => {
                                 const href =
                                   config.downloadMode === 'proxy'

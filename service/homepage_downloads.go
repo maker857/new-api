@@ -154,7 +154,7 @@ func homepageDownloadSourceURL(ctx context.Context, provider, id string) (string
 		if platform == "darwin/universal" {
 			return "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect", nil
 		}
-		return "https://claude.ai/api/desktop/" + platform + "/setup/latest/redirect", nil
+		return "https://claude.ai/api/desktop/" + platform + "/msix/latest/redirect", nil
 	case "codex":
 		if target, ok := map[string]string{
 			"macos-arm64": "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg",
@@ -239,7 +239,9 @@ func claudeInstallerURL(ctx context.Context, platform string) (string, error) {
 		if platform == "darwin/universal" {
 			return base + "Claude-" + match[2] + ".dmg", nil
 		}
-		return base + "ClaudeSetup-" + match[2] + ".exe", nil
+		// The Windows ClaudeSetup exe is an online stub that fetches the app
+		// at install time; the MSIX next to it is the complete package.
+		return base + "Claude-" + match[2] + ".msix", nil
 	}
 	return "", fmt.Errorf("Claude release feed has no usable current release")
 }

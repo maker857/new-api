@@ -16,7 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react'
 import type { ReactElement, ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -59,7 +65,10 @@ vi.mock('@/stores/auth-store', () => ({
 }))
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, options?: Record<string, unknown>) =>
+      key.replaceAll(/\{\{(\w+)\}\}/g, (match, name: string) =>
+        options && name in options ? String(options[name]) : match
+      ),
     i18n: { language: 'en' },
   }),
 }))
@@ -400,6 +409,32 @@ describe('simple homepage resource pages', () => {
         .getAllByRole('link', { name: 'Download · Windows x64' })
         .map((link) => link.getAttribute('href'))
     ).toContain('/api/home/downloads/file?provider=codex&id=windows-x64')
+  })
+
+  it('shows the CC Switch setup steps with the Anthropic address only on the Claude tab', () => {
+    state.status.home_page_style_config = JSON.stringify({
+      style: 'simple',
+      apiBase: 'https://api.example.org/v1',
+    })
+    render(<SimpleResourcePage page='downloads' />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Claude' }))
+    const steps = screen.getByRole('list')
+    expect(within(steps).getAllByRole('listitem')).toHaveLength(3)
+    expect(within(steps).getByText('https://api.example.org')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+    expect(screen.queryByRole('list')).toBeNull()
+  })
+
+  it('titles each AI client card as its desktop app while CC Switch keeps its name', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    render(<SimpleResourcePage page='downloads' />)
+    expect(screen.getByRole('heading', { name: 'CC Switch' })).toBeTruthy()
+    for (const name of ['Claude', 'Codex', 'Antigravity']) {
+      fireEvent.click(screen.getByRole('tab', { name }))
+      expect(
+        screen.getByRole('heading', { name: `${name} Desktop` })
+      ).toBeTruthy()
+    }
   })
 
   it('lets an existing user skip directly to client setup', () => {

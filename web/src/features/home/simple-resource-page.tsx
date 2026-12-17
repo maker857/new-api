@@ -197,7 +197,7 @@ print(response.choices[0].message.content)`
       id: 'claude',
       name: 'Claude',
       description: t(
-        'Visit the official Claude download page and choose your system.'
+        'Offline installer that needs no proxy. Set up CC Switch before you open Claude for the first time, or Claude shows a region restriction.'
       ),
       url: 'https://claude.com/download',
       packages: [
@@ -584,11 +584,49 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                                 : t('AI client')}
                             </p>
                             <h2 className='mt-1 text-lg font-bold'>
-                              {item.name}
+                              {item.id === 'cc_switch'
+                                ? item.name
+                                : t('{{name}} Desktop', { name: item.name })}
                             </h2>
                             <p className='mt-1 text-sm text-[#6f685e] dark:text-[#cbc3b6]'>
                               {item.description}
                             </p>
+                            {item.id === 'claude' && (
+                              <ol className='mt-3 list-decimal space-y-1 pl-5 text-sm leading-6 text-[#5f5a52] dark:text-[#cbc3b6]'>
+                                <li>
+                                  {t(
+                                    'In CC Switch, open Claude Desktop and add a provider: enter your API key and the request address below, choose Direct, save, and enable it.'
+                                  )}
+                                  {api && (
+                                    <span className='mt-1 flex flex-wrap items-center gap-2'>
+                                      <code
+                                        className={`text-xs break-all ${accentClass}`}
+                                      >
+                                        {api}
+                                      </code>
+                                      <CopyButton
+                                        value={api}
+                                        size='sm'
+                                        variant='outline'
+                                        className='rounded-md border-[#eabda8] text-[#b94e2d] dark:text-[#f29d7c]'
+                                      >
+                                        {t('Copy address')}
+                                      </CopyButton>
+                                    </span>
+                                  )}
+                                </li>
+                                <li>
+                                  {t(
+                                    'Install the Claude offline installer, then open Claude.'
+                                  )}
+                                </li>
+                                <li>
+                                  {t(
+                                    'If Claude was opened before and showed a region restriction, quit it completely and open it again.'
+                                  )}
+                                </li>
+                              </ol>
+                            )}
                           </div>
                           {matchedPackages.length > 0 ? (
                             <div className='flex flex-wrap gap-2'>

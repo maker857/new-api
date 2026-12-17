@@ -414,18 +414,42 @@ describe('simple homepage resource pages', () => {
     ).toContain('/api/home/downloads/file?provider=codex&id=windows-x64')
   })
 
-  it('shows the CC Switch setup steps with the Anthropic address only on the Claude tab', () => {
+  it('keeps CC Switch setup steps collapsed until the client card expands them', () => {
     state.status.home_page_style_config = JSON.stringify({
       style: 'simple',
       apiBase: 'https://api.example.org/v1',
     })
     render(<SimpleResourcePage page='downloads' />)
     fireEvent.click(screen.getByRole('tab', { name: 'Claude' }))
-    const steps = screen.getByRole('list')
-    expect(within(steps).getAllByRole('listitem')).toHaveLength(3)
-    expect(within(steps).getByText('https://api.example.org')).toBeTruthy()
-    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+    const claudeTrigger = screen.getByRole('button', {
+      name: 'Setup steps for Claude',
+    })
+    expect(claudeTrigger.getAttribute('aria-expanded')).toBe('false')
     expect(screen.queryByRole('list')).toBeNull()
+
+    fireEvent.click(claudeTrigger)
+    expect(claudeTrigger.getAttribute('aria-expanded')).toBe('true')
+    const steps = screen.getByRole('list')
+    expect(within(steps).getAllByRole('listitem')).toHaveLength(5)
+    expect(within(steps).getByText('https://api.example.org')).toBeTruthy()
+  })
+
+  it('gives Codex the OpenAI address and Antigravity no CC Switch steps', () => {
+    state.status.home_page_style_config = JSON.stringify({
+      style: 'simple',
+      apiBase: 'https://api.example.org/v1',
+    })
+    render(<SimpleResourcePage page='downloads' />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Setup steps for Codex' })
+    )
+    expect(
+      within(screen.getByRole('list')).getByText('https://api.example.org/v1')
+    ).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }))
+    expect(screen.queryByRole('button', { name: /Setup steps for/ })).toBeNull()
   })
 
   it('titles each AI client card as its desktop app while CC Switch keeps its name', () => {

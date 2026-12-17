@@ -222,7 +222,7 @@ print(response.choices[0].message.content)`
       id: 'codex',
       name: 'Codex',
       description: t(
-        'Visit the official Codex page for available apps and installation instructions.'
+        'Set up CC Switch before you open Codex, so it uses this site instead of asking you to sign in to an OpenAI account.'
       ),
       url: 'https://openai.com/codex/',
       packages: [
@@ -266,6 +266,36 @@ print(response.choices[0].message.content)`
     guide: 'max-w-[720px]',
   }
   const downloadItems = [downloads[0], activeDownload]
+  // CC Switch writes the third-party provider settings, so Claude skips the
+  // region check and Codex skips the OpenAI sign-in on their first launch.
+  const clientSetups = {
+    claude: {
+      app: 'Claude Desktop',
+      address: api,
+      steps: [
+        t(
+          'Choose Direct as the access mode, save, then click the Enable button (▶) next to it in the list until it shows In use.'
+        ),
+        t('Install the Claude offline installer, then open Claude.'),
+        t(
+          'If Claude was opened before and showed a region restriction, quit it completely and open it again.'
+        ),
+      ],
+    },
+    codex: {
+      app: 'Codex',
+      address: base,
+      steps: [
+        t(
+          'Save, then click the Enable button (▶) next to it in the list until it shows In use.'
+        ),
+        t('Install and open Codex.'),
+        t(
+          'If Codex still asks you to sign in to an OpenAI account, quit it completely and open it again.'
+        ),
+      ],
+    },
+  }
   const apiEndpoints = base
     ? [
         { title: 'OpenAI-compatible API', value: base },
@@ -558,6 +588,10 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                       if (item.id === 'antigravity') {
                         packages = latestDownloads?.antigravity ?? []
                       }
+                      const setup =
+                        item.id === 'claude' || item.id === 'codex'
+                          ? clientSetups[item.id]
+                          : undefined
                       // Most users run x64, so it goes first; ARM64 follows.
                       const matchedPackages = packages
                         .filter((entry) => matchesPlatform(entry.label))
@@ -591,41 +625,51 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                             <p className='mt-1 text-sm text-[#6f685e] dark:text-[#cbc3b6]'>
                               {item.description}
                             </p>
-                            {item.id === 'claude' && (
-                              <ol className='mt-3 list-decimal space-y-1 pl-5 text-sm leading-6 text-[#5f5a52] dark:text-[#cbc3b6]'>
-                                <li>
-                                  {t(
-                                    'In CC Switch, open Claude Desktop and add a provider: enter your API key and the request address below, choose Direct, save, and enable it.'
-                                  )}
-                                  {api && (
-                                    <span className='mt-1 flex flex-wrap items-center gap-2'>
-                                      <code
-                                        className={`text-xs break-all ${accentClass}`}
-                                      >
-                                        {api}
-                                      </code>
-                                      <CopyButton
-                                        value={api}
-                                        size='sm'
-                                        variant='outline'
-                                        className='rounded-md border-[#eabda8] text-[#b94e2d] dark:text-[#f29d7c]'
-                                      >
-                                        {t('Copy address')}
-                                      </CopyButton>
-                                    </span>
-                                  )}
-                                </li>
-                                <li>
-                                  {t(
-                                    'Install the Claude offline installer, then open Claude.'
-                                  )}
-                                </li>
-                                <li>
-                                  {t(
-                                    'If Claude was opened before and showed a region restriction, quit it completely and open it again.'
-                                  )}
-                                </li>
-                              </ol>
+                            {setup && (
+                              <Accordion className='mt-3 rounded-xl border border-[#e7dfd1] px-3 dark:border-[#494339]'>
+                                <AccordionItem value='setup'>
+                                  <AccordionTrigger className='text-sm'>
+                                    {t('Setup steps for {{app}}', {
+                                      app: item.name,
+                                    })}
+                                  </AccordionTrigger>
+                                  <AccordionContent>
+                                    <ol className='list-decimal space-y-1 pl-5 text-sm leading-6 text-[#5f5a52] dark:text-[#cbc3b6]'>
+                                      <li>
+                                        {t(
+                                          'Open CC Switch, choose {{app}} on the left, and click Add provider at the top right.',
+                                          { app: setup.app }
+                                        )}
+                                      </li>
+                                      <li>
+                                        {t(
+                                          'Choose Custom configuration, enter any name, and fill in an API key created in the console and the request address below.'
+                                        )}
+                                        {setup.address && (
+                                          <span className='mt-1 flex flex-wrap items-center gap-2'>
+                                            <code
+                                              className={`text-xs break-all ${accentClass}`}
+                                            >
+                                              {setup.address}
+                                            </code>
+                                            <CopyButton
+                                              value={setup.address}
+                                              size='sm'
+                                              variant='outline'
+                                              className='rounded-md border-[#eabda8] text-[#b94e2d] dark:text-[#f29d7c]'
+                                            >
+                                              {t('Copy address')}
+                                            </CopyButton>
+                                          </span>
+                                        )}
+                                      </li>
+                                      {setup.steps.map((step) => (
+                                        <li key={step}>{step}</li>
+                                      ))}
+                                    </ol>
+                                  </AccordionContent>
+                                </AccordionItem>
+                              </Accordion>
                             )}
                           </div>
                           {matchedPackages.length > 0 ? (

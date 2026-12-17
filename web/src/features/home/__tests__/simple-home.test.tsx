@@ -240,7 +240,10 @@ describe('simple homepage resource pages', () => {
   )
 
   it('renders packages returned by the automatic official-source lookup', () => {
-    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    state.status.home_page_style_config = JSON.stringify({
+      style: 'simple',
+      downloadMode: 'direct',
+    })
     state.latestDownloads = {
       cc_switch: [
         {

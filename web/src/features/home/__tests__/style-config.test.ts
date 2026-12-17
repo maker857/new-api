@@ -38,6 +38,21 @@ describe('homepage style settings', () => {
       expect(parseHomePageStyle(value)).toEqual(DEFAULT_HOME_PAGE_STYLE)
     }
   })
+  it('downloads through this server unless direct mode is chosen explicitly', () => {
+    expect(
+      parseHomePageStyle(JSON.stringify({ style: 'simple' })).downloadMode
+    ).toBe('proxy')
+    expect(
+      parseHomePageStyle(
+        JSON.stringify({ style: 'simple', downloadMode: 'unknown' })
+      ).downloadMode
+    ).toBe('proxy')
+    expect(
+      parseHomePageStyle(
+        JSON.stringify({ style: 'simple', downloadMode: 'direct' })
+      ).downloadMode
+    ).toBe('direct')
+  })
   it('provides Chinese default copy and migrates the former English defaults', () => {
     expect(DEFAULT_HOME_PAGE_STYLE).toMatchObject({
       title: '一站式 AI 接入',

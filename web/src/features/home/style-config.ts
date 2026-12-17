@@ -35,7 +35,7 @@ export type HomePageStyleConfig = {
 
 export const DEFAULT_HOME_PAGE_STYLE: HomePageStyleConfig = {
   style: 'default',
-  downloadMode: 'direct',
+  downloadMode: 'proxy',
   title: '一站式 AI 接入',
   highlight: '连接领先的模型',
   description: '通过统一 API，将您的应用连接到各类 AI 模型。',
@@ -90,7 +90,7 @@ export function parseHomePageStyle(value: unknown): HomePageStyleConfig {
       }
     }
     result.style = object.style === 'simple' ? 'simple' : 'default'
-    result.downloadMode = object.downloadMode === 'proxy' ? 'proxy' : 'direct'
+    result.downloadMode = object.downloadMode === 'direct' ? 'direct' : 'proxy'
     return result
   } catch {
     return { ...DEFAULT_HOME_PAGE_STYLE }

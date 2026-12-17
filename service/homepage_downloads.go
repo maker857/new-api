@@ -46,7 +46,10 @@ type homepageDownloadsCache struct {
 
 var latestHomepageDownloads homepageDownloadsCache
 
-var antigravityDownloadPattern = regexp.MustCompile(`https://edgedl\.me\.gvt1\.com/[^"'\\\s<>]+/stable/[^/]+/(windows-x64|windows-arm64|darwin-arm|darwin-x64)/Antigravity%20IDE\.(exe|dmg)`)
+// The download page also lists Antigravity IDE under edgedl.me.gvt1.com; the
+// homepage offers the Antigravity desktop app, which lives in the
+// antigravity-hub bucket.
+var antigravityDownloadPattern = regexp.MustCompile(`https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[0-9][^/"'\\\s<>]*/(windows-x64|windows-arm|darwin-arm|darwin-x64|linux-x64|linux-arm)/Antigravity(?:-x64|-arm64)?\.(?:exe|dmg|tar\.gz)`)
 
 // GetHomepageDownloads returns the publisher URLs. The frontend picks the
 // proxy or direct link from the current download mode, so a cached response
@@ -191,7 +194,7 @@ func allowedHomepageDownloadHost(provider, hostname string) bool {
 		"cc_switch":   {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"},
 		"claude":      {"claude.ai", "claude.com", "downloads.claude.ai", "anthropic.com", "anthropic-downloads.s3.amazonaws.com", "claude-desktop-updates.s3.amazonaws.com"},
 		"codex":       {"persistent.oaistatic.com", "openai.com", "oaistatic.com", "get.microsoft.com"},
-		"antigravity": {"edgedl.me.gvt1.com", "googleapis.com", "googleusercontent.com"},
+		"antigravity": {"storage.googleapis.com"},
 	}
 	for _, allowedHost := range allowedHosts[provider] {
 		if hostname == allowedHost {
@@ -379,10 +382,12 @@ func fetchAntigravityDownloads(ctx context.Context, client *http.Client) ([]Home
 func parseAntigravityDownloads(body []byte) ([]HomepageDownload, error) {
 	matches := antigravityDownloadPattern.FindAllStringSubmatch(html.UnescapeString(string(body)), -1)
 	labels := map[string]string{
-		"windows-x64":   "Windows x64",
-		"windows-arm64": "Windows ARM64",
-		"darwin-arm":    "macOS Apple Silicon",
-		"darwin-x64":    "macOS Intel",
+		"windows-x64": "Windows x64",
+		"windows-arm": "Windows ARM64",
+		"darwin-arm":  "macOS Apple Silicon",
+		"darwin-x64":  "macOS Intel",
+		"linux-x64":   "Linux x64 (.tar.gz)",
+		"linux-arm":   "Linux ARM64 (.tar.gz)",
 	}
 	packages := make([]HomepageDownload, 0, len(labels))
 	seen := make(map[string]struct{}, len(labels))

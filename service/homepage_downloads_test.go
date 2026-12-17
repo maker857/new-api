@@ -46,13 +46,22 @@ func TestCCSwitchDownloadsForReleasePageBuildsInstallerURLsFromStableTag(t *test
 }
 
 func TestParseAntigravityDownloadsFindsCurrentOfficialPackages(t *testing.T) {
-	body := []byte(`https://edgedl.me.gvt1.com/edgedl/release2/a/stable/3.4.5/windows-x64/Antigravity%20IDE.exe https://edgedl.me.gvt1.com/edgedl/release2/a/stable/3.4.5/windows-arm64/Antigravity%20IDE.exe https://edgedl.me.gvt1.com/edgedl/release2/a/stable/3.4.5/darwin-arm/Antigravity%20IDE.dmg https://edgedl.me.gvt1.com/edgedl/release2/a/stable/3.4.5/darwin-x64/Antigravity%20IDE.dmg`)
+	hub := "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.2-1/"
+	body := []byte(`<a href="https://edgedl.me.gvt1.com/edgedl/release2/a/stable/2.10.0/windows-x64/Antigravity%20IDE.exe">IDE</a> ` +
+		hub + `windows-x64/Antigravity-x64.exe ` + hub + `windows-arm/Antigravity-arm64.exe ` +
+		hub + `darwin-arm/Antigravity.dmg ` + hub + `darwin-x64/Antigravity.dmg ` +
+		hub + `linux-x64/Antigravity.tar.gz ` + hub + `linux-arm/Antigravity.tar.gz`)
 
 	packages, err := parseAntigravityDownloads(body)
 	require.NoError(t, err)
-	require.Len(t, packages, 4)
-	require.Equal(t, "windows-x64", packages[0].ID)
-	require.Contains(t, packages[0].URL, "/stable/3.4.5/")
+	require.Equal(t, []HomepageDownload{
+		{ID: "windows-x64", Label: "Windows x64", URL: hub + "windows-x64/Antigravity-x64.exe"},
+		{ID: "windows-arm", Label: "Windows ARM64", URL: hub + "windows-arm/Antigravity-arm64.exe"},
+		{ID: "darwin-arm", Label: "macOS Apple Silicon", URL: hub + "darwin-arm/Antigravity.dmg"},
+		{ID: "darwin-x64", Label: "macOS Intel", URL: hub + "darwin-x64/Antigravity.dmg"},
+		{ID: "linux-x64", Label: "Linux x64 (.tar.gz)", URL: hub + "linux-x64/Antigravity.tar.gz"},
+		{ID: "linux-arm", Label: "Linux ARM64 (.tar.gz)", URL: hub + "linux-arm/Antigravity.tar.gz"},
+	}, packages)
 }
 
 func TestParseAntigravityDownloadsRejectsUnknownOrMissingLinks(t *testing.T) {

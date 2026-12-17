@@ -3,6 +3,7 @@ package service
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -95,4 +96,37 @@ func TestHomepageDownloadHostAllowlistRequiresExactHTTPSHosts(t *testing.T) {
 	require.True(t, allowedHomepageDownloadHost("cc_switch", "release-assets.githubusercontent.com"))
 	require.False(t, allowedHomepageDownloadHost("cc_switch", "evil.github.com"))
 	require.False(t, allowedHomepageDownloadHost("cc_switch", "example.com"))
+}
+
+func TestHomepageDownloadsEnabledOnlyForSimpleHomepageStyle(t *testing.T) {
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	previous, hadPrevious := common.OptionMap["HomePageStyleConfig"]
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		defer common.OptionMapRWMutex.Unlock()
+		if hadPrevious {
+			common.OptionMap["HomePageStyleConfig"] = previous
+			return
+		}
+		delete(common.OptionMap, "HomePageStyleConfig")
+	})
+
+	tests := map[string]bool{
+		"":                    false,
+		"not json":            false,
+		`{"style":"default"}`: false,
+		`{"style":"Simple"}`:  false,
+		`{"style":"simple"}`:  true,
+		`{"style":"simple","downloadMode":"direct"}`: true,
+	}
+	for config, expected := range tests {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap["HomePageStyleConfig"] = config
+		common.OptionMapRWMutex.Unlock()
+		require.Equal(t, expected, HomepageDownloadsEnabled(), config)
+	}
 }

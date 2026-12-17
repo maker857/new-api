@@ -89,6 +89,22 @@ func getLatestHomepageDownloads(ctx context.Context) HomepageDownloads {
 	}
 }
 
+// HomepageDownloadsEnabled reports whether the homepage uses the simple style,
+// the only style whose pages list and proxy client downloads. Other styles keep
+// the download endpoints closed so nobody can spend server traffic through them.
+func HomepageDownloadsEnabled() bool {
+	common.OptionMapRWMutex.RLock()
+	raw := common.OptionMap["HomePageStyleConfig"]
+	common.OptionMapRWMutex.RUnlock()
+	var config struct {
+		Style string `json:"style"`
+	}
+	if err := common.UnmarshalJsonStr(raw, &config); err != nil {
+		return false
+	}
+	return config.Style == "simple"
+}
+
 func HomepageDownloadResponse(ctx context.Context, provider, id, rangeHeader string) (*http.Response, string, error) {
 	sourceURL, err := homepageDownloadSourceURL(ctx, provider, id)
 	if err != nil {

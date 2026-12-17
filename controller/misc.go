@@ -40,10 +40,18 @@ func TestStatus(c *gin.Context) {
 }
 
 func GetHomepageDownloads(c *gin.Context) {
+	if !service.HomepageDownloadsEnabled() {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
 	c.JSON(http.StatusOK, service.GetHomepageDownloads(c.Request.Context()))
 }
 
 func ProxyHomepageDownload(c *gin.Context) {
+	if !service.HomepageDownloadsEnabled() {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
 	response, contentDisposition, err := service.HomepageDownloadResponse(
 		c.Request.Context(),
 		c.Query("provider"),

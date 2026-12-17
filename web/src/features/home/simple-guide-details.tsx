@@ -263,18 +263,30 @@ export function SimpleGuideDetails({
         <div className='mt-4 flex flex-wrap gap-2'>
           <Link
             to={routes[step]}
+            target='_blank'
+            rel='noopener noreferrer'
             className='inline-flex min-h-10 w-fit items-center gap-2 rounded-lg bg-[#c75f3e] px-3 py-2 text-xs font-semibold text-white hover:bg-[#a94b2d]'
           >
             {titles[step]}
-            <ArrowRight aria-hidden='true' className='size-3.5' />
+            <ArrowRight
+              aria-hidden='true'
+              strokeWidth={2.25}
+              className='size-4'
+            />
           </Link>
           {step === 0 && !isAuthenticated && (
             <Link
               to='/sign-up'
+              target='_blank'
+              rel='noopener noreferrer'
               className='inline-flex min-h-10 w-fit items-center gap-2 rounded-lg border border-[#c75f3e] px-3 py-2 text-xs font-semibold text-[#b94e2d] hover:bg-[#f9ede8] dark:text-[#f29d7c] dark:hover:bg-[#493025]'
             >
               {t('Open sign-up page')}
-              <ArrowRight aria-hidden='true' className='size-3.5' />
+              <ArrowRight
+                aria-hidden='true'
+                strokeWidth={2.25}
+                className='size-4'
+              />
             </Link>
           )}
         </div>

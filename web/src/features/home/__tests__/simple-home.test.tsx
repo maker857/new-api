@@ -82,8 +82,18 @@ vi.mock('@/features/errors/not-found-error', () => ({
 }))
 vi.mock('@/components/copy-button', () => ({ CopyButton: () => null }))
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ to, children }: { to: string; children?: ReactNode }) => (
-    <a href={to}>{children}</a>
+  Link: ({
+    to,
+    target,
+    children,
+  }: {
+    to: string
+    target?: string
+    children?: ReactNode
+  }) => (
+    <a href={to} target={target}>
+      {children}
+    </a>
   ),
 }))
 vi.mock('@/components/ui/button', () => ({
@@ -93,11 +103,16 @@ vi.mock('@/components/ui/button', () => ({
     onClick,
   }: {
     children: ReactNode
-    render?: ReactElement<{ href?: string; to?: string }>
+    render?: ReactElement<{ href?: string; to?: string; target?: string }>
     onClick?: () => void
   }) =>
     render ? (
-      <a href={render.props.href ?? render.props.to}>{children}</a>
+      <a
+        href={render.props.href ?? render.props.to}
+        target={render.props.target}
+      >
+        {children}
+      </a>
     ) : (
       <button type='button' onClick={onClick}>
         {children}
@@ -239,7 +254,7 @@ describe('simple homepage resource pages', () => {
     ).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }))
     const windowsLinks = screen.getAllByRole('link', {
-      name: 'Download · Windows x64 ↓',
+      name: 'Download · Windows x64',
     })
     expect(windowsLinks.map((link) => link.getAttribute('href'))).toEqual(
       expect.arrayContaining([
@@ -247,6 +262,30 @@ describe('simple homepage resource pages', () => {
         'https://edgedl.me.gvt1.com/antigravity/current.exe',
       ])
     )
+  })
+
+  it('opens every four-step guide action in a new tab', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    render(<SimpleResourcePage page='guide' />)
+    for (const name of ['Open sign-in page', 'Open sign-up page']) {
+      expect(screen.getByRole('link', { name }).getAttribute('target')).toBe(
+        '_blank'
+      )
+    }
+    for (const tab of [/Add credit/, /Create key/, /Connect client/]) {
+      fireEvent.click(screen.getByRole('tab', { name: tab }))
+      const stepLinks = screen
+        .getAllByRole('link')
+        .filter((link) =>
+          ['/wallet', '/keys', '/client-downloads'].includes(
+            link.getAttribute('href') ?? ''
+          )
+        )
+      expect(stepLinks.length).toBeGreaterThan(0)
+      for (const link of stepLinks) {
+        expect(link.getAttribute('target')).toBe('_blank')
+      }
+    }
   })
 
   it('shows the four-step guide as a single navigable walkthrough', () => {
@@ -273,7 +312,10 @@ describe('simple homepage resource pages', () => {
         .getByRole('link', { name: 'Create an account' })
         .getAttribute('href')
     ).toBe('/sign-up')
-    expect(screen.queryByRole('link', { name: /↗/ })).toBeNull()
+    expect(
+      screen.getByRole('link', { name: 'View models' }).getAttribute('href')
+    ).toBe('/pricing')
+    expect(screen.queryByRole('link', { name: 'Open wallet' })).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: /Add credit/ }))
     expect(
       screen.getByRole('heading', { name: 'Add funds if needed' })
@@ -346,7 +388,7 @@ describe('simple homepage resource pages', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Antigravity' }))
     expect(
       screen
-        .getAllByRole('link', { name: 'Download · Windows x64 ↓' })
+        .getAllByRole('link', { name: 'Download · Windows x64' })
         .map((link) => link.getAttribute('href'))
     ).toEqual([
       '/api/home/downloads/file?provider=cc_switch&id=windows-x64',
@@ -355,7 +397,7 @@ describe('simple homepage resource pages', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
     expect(
       screen
-        .getAllByRole('link', { name: 'Download · Windows x64 ↓' })
+        .getAllByRole('link', { name: 'Download · Windows x64' })
         .map((link) => link.getAttribute('href'))
     ).toContain('/api/home/downloads/file?provider=codex&id=windows-x64')
   })

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { ArrowLeft, ArrowRight, ArrowUpRight, Download } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -296,7 +297,12 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                 <p className='mx-auto mt-3 max-w-2xl text-sm leading-6 text-[#6f685e] dark:text-[#cbc3b6]'>
                   {t('Want to chat with a desktop app?')}{' '}
                   <Link to='/getting-started' className={accentClass}>
-                    {t('Open the four-step guide')} →
+                    {t('Open the four-step guide')}
+                    <ArrowRight
+                      aria-hidden='true'
+                      strokeWidth={2.25}
+                      className='ml-1 inline size-4 align-[-3px]'
+                    />
                   </Link>
                 </p>
               )}
@@ -315,7 +321,7 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                       : t('Create an account')}
                   </Link>{' '}
                   ·{' '}
-                  <Link to='/models' className='underline'>
+                  <Link to='/pricing' className='underline'>
                     {t('View models')}
                   </Link>
                 </p>
@@ -387,9 +393,20 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                           {guideStep !== '0' && (
                             <Button
                               className='shrink-0 rounded-xl bg-[#c75f3e] text-white hover:bg-[#a94b2d]'
-                              render={<Link to={selectedStep.href} />}
+                              render={
+                                <Link
+                                  to={selectedStep.href}
+                                  target='_blank'
+                                  rel='noopener noreferrer'
+                                />
+                              }
                             >
-                              {selectedStep.action} ↗
+                              {selectedStep.action}
+                              <ArrowUpRight
+                                aria-hidden='true'
+                                data-icon='inline-end'
+                                strokeWidth={2.25}
+                              />
                             </Button>
                           )}
                         </div>
@@ -420,7 +437,12 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                                 setGuideStep(String(Number(guideStep) - 1))
                               }
                             >
-                              ← {t('Previous step')}
+                              <ArrowLeft
+                                aria-hidden='true'
+                                data-icon='inline-start'
+                                strokeWidth={2.25}
+                              />
+                              {t('Previous step')}
                             </Button>
                           ) : (
                             <Button
@@ -439,14 +461,30 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                                 setGuideStep(String(Number(guideStep) + 1))
                               }
                             >
-                              {t('Next step')} →
+                              {t('Next step')}
+                              <ArrowRight
+                                aria-hidden='true'
+                                data-icon='inline-end'
+                                strokeWidth={2.25}
+                              />
                             </Button>
                           ) : (
                             <Button
                               className='rounded-xl bg-[#191919] text-white hover:bg-black dark:bg-[#f5f2ec] dark:text-[#191919]'
-                              render={<Link to='/client-downloads' />}
+                              render={
+                                <Link
+                                  to='/client-downloads'
+                                  target='_blank'
+                                  rel='noopener noreferrer'
+                                />
+                              }
                             >
-                              {t('Choose a client')} →
+                              {t('Choose a client')}
+                              <ArrowRight
+                                aria-hidden='true'
+                                data-icon='inline-end'
+                                strokeWidth={2.25}
+                              />
                             </Button>
                           )}
                         </div>
@@ -565,7 +603,12 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                                     className='rounded-xl bg-[#c75f3e] text-white hover:bg-[#a94b2d]'
                                     render={<a href={href} />}
                                   >
-                                    {t('Download')} · {entry.label} ↓
+                                    {t('Download')} · {entry.label}
+                                    <Download
+                                      aria-hidden='true'
+                                      data-icon='inline-end'
+                                      strokeWidth={2.25}
+                                    />
                                   </Button>
                                 )
                               })}
@@ -581,7 +624,12 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                                 />
                               }
                             >
-                              {t('Official download')} ↗
+                              {t('Official download')}
+                              <ArrowUpRight
+                                aria-hidden='true'
+                                data-icon='inline-end'
+                                strokeWidth={2.25}
+                              />
                             </Button>
                           )}
                         </section>

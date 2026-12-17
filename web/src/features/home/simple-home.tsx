@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
+import { ArrowRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -82,7 +83,12 @@ export function SimpleHome({ config }: { config: HomePageStyleConfig }) {
                   )
                 }
               >
-                {t('Getting started guide')} →
+                {t('Getting started guide')}
+                <ArrowRight
+                  aria-hidden='true'
+                  data-icon='inline-end'
+                  strokeWidth={2.25}
+                />
               </Button>
               <Button
                 className='h-12 rounded-xl'

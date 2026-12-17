@@ -452,6 +452,18 @@ describe('simple homepage resource pages', () => {
     expect(screen.queryByRole('button', { name: /Setup steps for/ })).toBeNull()
   })
 
+  it('uses the current site address in setup steps when no public API address is configured', () => {
+    state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
+    render(<SimpleResourcePage page='downloads' />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Setup steps for Codex' })
+    )
+    expect(
+      within(screen.getByRole('list')).getByText(`${window.location.origin}/v1`)
+    ).toBeTruthy()
+  })
+
   it('titles each AI client card as its desktop app while CC Switch keeps its name', () => {
     state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
     render(<SimpleResourcePage page='downloads' />)

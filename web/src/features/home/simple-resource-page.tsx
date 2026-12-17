@@ -268,10 +268,13 @@ print(response.choices[0].message.content)`
   const downloadItems = [downloads[0], activeDownload]
   // CC Switch writes the third-party provider settings, so Claude skips the
   // region check and Codex skips the OpenAI sign-in on their first launch.
+  // Most sites serve the API from the same origin, so the setup steps fall
+  // back to it when no public API address is configured.
+  const setupApi = api ?? window.location.origin
   const clientSetups = {
     claude: {
       app: 'Claude Desktop',
-      address: api,
+      address: setupApi,
       steps: [
         t(
           'Choose Direct as the access mode, save, then click the Enable button (▶) next to it in the list until it shows In use.'
@@ -284,7 +287,7 @@ print(response.choices[0].message.content)`
     },
     codex: {
       app: 'Codex',
-      address: base,
+      address: `${setupApi}/v1`,
       steps: [
         t(
           'Save, then click the Enable button (▶) next to it in the list until it shows In use.'

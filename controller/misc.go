@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -52,11 +53,10 @@ func ProxyHomepageDownload(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	response, contentDisposition, err := service.HomepageDownloadResponse(
+	pkg, err := service.OpenCachedHomepageDownload(
 		c.Request.Context(),
 		c.Query("provider"),
 		c.Query("id"),
-		c.GetHeader("Range"),
 	)
 	if err != nil {
 		if errors.Is(err, service.ErrHomepageDownloadNotFound) {
@@ -66,23 +66,24 @@ func ProxyHomepageDownload(c *gin.Context) {
 		c.AbortWithStatus(http.StatusBadGateway)
 		return
 	}
-	defer response.Body.Close()
+	defer pkg.Close()
 
-	c.Header("Content-Disposition", contentDisposition)
-	for _, name := range []string{
-		"Accept-Ranges",
-		"Content-Length",
-		"Content-Range",
-		"Content-Type",
-		"ETag",
-		"Last-Modified",
-	} {
-		if value := response.Header.Get(name); value != "" {
-			c.Header(name, value)
-		}
+	c.Header("Content-Disposition", pkg.ContentDisposition)
+	if pkg.ContentType != "" {
+		c.Header("Content-Type", pkg.ContentType)
 	}
-	c.Status(response.StatusCode)
-	_, _ = io.Copy(c.Writer, response.Body)
+	if pkg.ETag != "" {
+		c.Header("ETag", pkg.ETag)
+	}
+	if pkg.File != nil {
+		http.ServeContent(c.Writer, c.Request, pkg.Filename, pkg.ModTime, pkg.File)
+		return
+	}
+	if pkg.ContentLength >= 0 {
+		c.Header("Content-Length", strconv.FormatInt(pkg.ContentLength, 10))
+	}
+	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, pkg.Stream)
 }
 
 func GetStatus(c *gin.Context) {

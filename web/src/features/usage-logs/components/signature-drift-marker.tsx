@@ -79,8 +79,7 @@ export function SignatureDriftMarker(props: SignatureDriftMarkerProps) {
 
   // Show official verdict in tooltip when available on the first check.
   const official = first?.official
-  const details = [
-    label,
+  const metrics = [
     summary &&
       t('Intercepted {{intercepted}}, flagged {{flagged}}', {
         intercepted: summary.intercepted,
@@ -100,7 +99,6 @@ export function SignatureDriftMarker(props: SignatureDriftMarkerProps) {
       t('Official: {{verdict}}', {
         verdict: t(officialVerdictLabel(official)),
       }),
-    official?.detail,
   ].filter(Boolean)
 
   let variant: 'destructive' | 'warning' | 'secondary' = 'warning'
@@ -127,10 +125,20 @@ export function SignatureDriftMarker(props: SignatureDriftMarkerProps) {
           </Badge>
         }
       />
-      <TooltipContent>
-        {details.map((line) => (
-          <div key={String(line)}>{line}</div>
-        ))}
+      <TooltipContent className='max-w-sm py-2'>
+        <div className='flex flex-col gap-1 text-left'>
+          <div className='font-medium'>{label}</div>
+          {metrics.map((line) => (
+            <div key={String(line)} className='text-background/85'>
+              {line}
+            </div>
+          ))}
+          {official?.detail && (
+            <div className='border-background/15 text-background/80 mt-0.5 border-t pt-1 font-mono text-[11px] leading-snug break-words'>
+              {official.detail}
+            </div>
+          )}
+        </div>
       </TooltipContent>
     </Tooltip>
   )

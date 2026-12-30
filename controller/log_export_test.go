@@ -57,7 +57,7 @@ func seedExportLogs(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, now int64) {
 	require.NoError(t, mainDB.Create(&model.Channel{Id: 9, Name: "primary"}).Error)
 	logs := []model.Log{
 		{UserId: 1, Username: "alice", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", ChannelId: 9, Quota: 10, RequestId: "a-1", Other: `{"admin_info":{"use_channel":["9"],"signature_drift_flag":"intercepted"}}`},
-		{UserId: 2, Username: "bob", CreatedAt: now - 1800, Type: model.LogTypeConsume, ModelName: "gpt-b", ChannelId: 9, Quota: 20, RequestId: "b-1"},
+		{UserId: 2, Username: "bob", CreatedAt: now - 1800, Type: model.LogTypeConsume, ModelName: "gpt-b", ChannelId: 9, Quota: 20, RequestId: "b-1", Other: `{"admin_info":{"signature_drift_flag":"flagged"}}`},
 		{UserId: 1, Username: "alice", CreatedAt: now - 60, Type: model.LogTypeError, ModelName: "gpt-a", RequestId: "a-2"},
 		{UserId: 1, Username: "alice", CreatedAt: now - 400*24*3600, Type: model.LogTypeConsume, ModelName: "gpt-a", RequestId: "a-old"},
 		// A withheld attempt of request a-1: administrators only.
@@ -132,9 +132,28 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
 			listed = callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, query+fmt.Sprintf("&type=%d", model.LogTypeSignatureIntercept))[0]
 			assert.EqualValues(t, 0, listed["data"].(map[string]any)["total"], "users never see withheld attempts")
+			listed = callLogHandler(t, GetUserLogs, 2, common.RoleCommonUser, query+fmt.Sprintf("&type=%d", model.LogTypeSignatureIntercept))[0]
+			assert.EqualValues(t, 0, listed["data"].(map[string]any)["total"], "users never see flagged signature logs via intercept filter")
 			listed = callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&username=alice")[0]
 			require.Equal(t, true, listed["success"])
 			assert.EqualValues(t, 3, listed["data"].(map[string]any)["total"])
+
+			intercepted := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+fmt.Sprintf("&type=%d", model.LogTypeSignatureIntercept))[0]
+			require.Equal(t, true, intercepted["success"])
+			assert.EqualValues(t, 2, intercepted["data"].(map[string]any)["total"], "admin intercept filter includes withheld attempts and flagged logs")
+			interceptedBob := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+fmt.Sprintf("&type=%d&username=bob", model.LogTypeSignatureIntercept))[0]
+			require.Equal(t, true, interceptedBob["success"])
+			assert.EqualValues(t, 1, interceptedBob["data"].(map[string]any)["total"], "admin intercept OR condition respects other filters")
+			consumedBob := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+fmt.Sprintf("&type=%d&username=bob", model.LogTypeConsume))[0]
+			require.Equal(t, true, consumedBob["success"])
+			assert.EqualValues(t, 1, consumedBob["data"].(map[string]any)["total"], "flagged consume logs still appear under consume filter")
+
+			interceptExport := callLogHandler(t, ExportAllLogs, 3, common.RoleAdminUser, query+fmt.Sprintf("&type=%d", model.LogTypeSignatureIntercept))
+			require.Len(t, interceptExport, 3)
+			assert.Equal(t, []any{"a-1", "b-1"}, exportedRequestIds(interceptExport))
+			bobInterceptExport := callLogHandler(t, ExportUserLogs, 2, common.RoleCommonUser, query+fmt.Sprintf("&type=%d", model.LogTypeSignatureIntercept))
+			require.Len(t, bobInterceptExport, 1)
+			assert.Equal(t, float64(0), bobInterceptExport[0]["data"].(map[string]any)["count"])
 
 			own := callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, query)
 			require.Len(t, own, 3)

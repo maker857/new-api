@@ -585,10 +585,18 @@ type LogFilter struct {
 // had a thinking signature intercepted or flagged; the console shows a marker.
 const SignatureDriftFlagKey = "signature_drift_flag"
 
-func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
+func (f LogFilter) apply(tx *gorm.DB, includeFlaggedSignature bool) (*gorm.DB, error) {
 	var err error
 	if f.Type != LogTypeUnknown {
-		tx = tx.Where("logs.type = ?", f.Type)
+		if includeFlaggedSignature && f.Type == LogTypeSignatureIntercept {
+			tx = tx.Where(
+				"(logs.type = ? OR logs.other LIKE ?)",
+				LogTypeSignatureIntercept,
+				`%"`+SignatureDriftFlagKey+`":"flagged"%`,
+			)
+		} else {
+			tx = tx.Where("logs.type = ?", f.Type)
+		}
 	}
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", f.ModelName); err != nil {
 		return nil, err
@@ -621,7 +629,7 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 }
 
 func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB)
+	tx, err := filter.apply(LOG_DB, true)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -687,7 +695,7 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 const logSearchCountLimit = 10000
 
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ? AND logs.type <> ?", userId, LogTypeSignatureIntercept))
+	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ? AND logs.type <> ?", userId, LogTypeSignatureIntercept), false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -714,7 +722,7 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 // administrator with role sees it. Rows are read one at a time, so an export
 // never holds the whole result in memory.
 func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log) error) error {
-	tx, err := filter.apply(LOG_DB.WithContext(ctx))
+	tx, err := filter.apply(LOG_DB.WithContext(ctx), true)
 	if err != nil {
 		return err
 	}
@@ -742,7 +750,7 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 // StreamUserLogs is StreamAllLogs for one user's own logs, shaped like the
 // user log list.
 func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*Log) error) error {
-	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ? AND logs.type <> ?", userId, LogTypeSignatureIntercept))
+	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ? AND logs.type <> ?", userId, LogTypeSignatureIntercept), false)
 	if err != nil {
 		return err
 	}

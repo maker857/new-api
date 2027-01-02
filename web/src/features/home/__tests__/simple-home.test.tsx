@@ -39,7 +39,7 @@ const state = vi.hoisted(() => ({
   },
   latestDownloads: undefined as
     | {
-        cc_switch?: { id: string; label: string; url: string }[]
+        ponyofish?: { id: string; label: string; url: string }[]
         antigravity?: { id: string; label: string; url: string }[]
       }
     | undefined,
@@ -245,11 +245,11 @@ describe('simple homepage resource pages', () => {
       downloadMode: 'direct',
     })
     state.latestDownloads = {
-      cc_switch: [
+      ponyofish: [
         {
           id: 'windows-x64',
           label: 'Windows x64',
-          url: 'https://github.com/farion1231/cc-switch/releases/download/v9/installer.msi',
+          url: 'https://github.com/kalisam2015/ponyofish/releases/download/v0.7.6/BrandHelper-Setup-0.7.6.exe',
         },
       ],
       antigravity: [
@@ -270,7 +270,7 @@ describe('simple homepage resource pages', () => {
     })
     expect(windowsLinks.map((link) => link.getAttribute('href'))).toEqual(
       expect.arrayContaining([
-        'https://github.com/farion1231/cc-switch/releases/download/v9/installer.msi',
+        'https://github.com/kalisam2015/ponyofish/releases/download/v0.7.6/BrandHelper-Setup-0.7.6.exe',
         'https://edgedl.me.gvt1.com/antigravity/current.exe',
       ])
     )
@@ -381,11 +381,11 @@ describe('simple homepage resource pages', () => {
       downloadMode: 'proxy',
     })
     state.latestDownloads = {
-      cc_switch: [
+      ponyofish: [
         {
           id: 'windows-x64',
           label: 'Windows x64',
-          url: 'https://github.com/farion1231/cc-switch/releases/download/v1/CC-Switch-v1-Windows.msi',
+          url: 'https://github.com/kalisam2015/ponyofish/releases/download/v0.7.6/BrandHelper-Setup-0.7.6.exe',
         },
       ],
       antigravity: [
@@ -403,7 +403,7 @@ describe('simple homepage resource pages', () => {
         .getAllByRole('link', { name: 'Download · Windows x64' })
         .map((link) => link.getAttribute('href'))
     ).toEqual([
-      '/api/home/downloads/file?provider=cc_switch&id=windows-x64',
+      '/api/home/downloads/file?provider=ponyofish&id=windows-x64',
       '/api/home/downloads/file?provider=antigravity&id=windows-x64',
     ])
     fireEvent.click(screen.getByRole('tab', { name: 'Codex' }))
@@ -464,10 +464,10 @@ describe('simple homepage resource pages', () => {
     ).toBeTruthy()
   })
 
-  it('titles each AI client card as its desktop app while CC Switch keeps its name', () => {
+  it('titles each AI client card as its desktop app while BrandHelper keeps its name', () => {
     state.status.home_page_style_config = JSON.stringify({ style: 'simple' })
     render(<SimpleResourcePage page='downloads' />)
-    expect(screen.getByRole('heading', { name: 'CC Switch' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'BrandHelper' })).toBeTruthy()
     for (const name of ['Claude', 'Codex', 'Antigravity']) {
       fireEvent.click(screen.getByRole('tab', { name }))
       expect(

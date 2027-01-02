@@ -2,6 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,43 +21,149 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseCCSwitchReleaseUsesOnlyOfficialLatestReleaseAssets(t *testing.T) {
-	body := []byte(`{"draft":false,"prerelease":false,"assets":[{"name":"CC-Switch-v9.1.0-Windows.msi","browser_download_url":"https://github.com/farion1231/cc-switch/releases/download/v9.1.0/CC-Switch-v9.1.0-Windows.msi"},{"name":"CC-Switch-v9.1.0-Windows-arm64.msi","browser_download_url":"https://github.com/farion1231/cc-switch/releases/download/v9.1.0/CC-Switch-v9.1.0-Windows-arm64.msi"},{"name":"CC-Switch-v9.1.0-macOS.dmg","browser_download_url":"https://github.com/farion1231/cc-switch/releases/download/v9.1.0/CC-Switch-v9.1.0-macOS.dmg"},{"name":"CC-Switch-v9.1.0-Linux-x86_64.AppImage","browser_download_url":"https://github.com/farion1231/cc-switch/releases/download/v9.1.0/CC-Switch-v9.1.0-Linux-x86_64.AppImage"},{"name":"CC-Switch-v9.1.0-Linux-arm64.AppImage","browser_download_url":"https://github.com/farion1231/cc-switch/releases/download/v9.1.0/CC-Switch-v9.1.0-Linux-arm64.AppImage"},{"name":"CC-Switch-v9.1.0-Windows.msi","browser_download_url":"https://example.com/installer.msi"}]}`)
+func TestParsePonyofishReleaseUsesOnlyOfficialLatestReleaseAssets(t *testing.T) {
+	body := []byte(`{"tag_name":"v0.7.7","draft":false,"prerelease":false,"assets":[{"name":"PonyoFish-Setup-0.7.7.exe","browser_download_url":"https://github.com/kalisam2015/ponyofish/releases/download/v0.7.7/PonyoFish-Setup-0.7.7.exe"},{"name":"manifest.json","browser_download_url":"https://github.com/kalisam2015/ponyofish/releases/download/v0.7.7/manifest.json"},{"name":"PonyoFish-Setup-0.7.7.exe","browser_download_url":"https://example.com/evil.exe"}]}`)
 
-	packages, err := parseCCSwitchRelease(body)
+	rel, err := parsePonyofishRelease(body)
 	require.NoError(t, err)
-	require.Len(t, packages, 5)
-	require.Equal(t, "windows-x64", packages[0].ID)
-	require.Equal(t, "Windows x64", packages[0].Label)
-	require.Contains(t, packages[0].URL, "/v9.1.0/")
+	assert.Equal(t, "0.7.7", rel.Version)
+	assert.Equal(t, "v0.7.7", rel.Tag)
+	assert.Equal(t, "PonyoFish-Setup-0.7.7.exe", rel.ExeFilename)
+	assert.Equal(t, "https://github.com/kalisam2015/ponyofish/releases/download/v0.7.7/PonyoFish-Setup-0.7.7.exe", rel.ExeURL)
+	assert.Equal(t, "https://github.com/kalisam2015/ponyofish/releases/download/v0.7.7/manifest.json", rel.ManifestURL)
 }
 
-func TestParseCCSwitchReleaseRejectsDraftAndMissingAssets(t *testing.T) {
-	_, err := parseCCSwitchRelease([]byte(`{"draft":true,"assets":[]}`))
+func TestParsePonyofishReleaseRejectsDraftAndMissingAssets(t *testing.T) {
+	_, err := parsePonyofishRelease([]byte(`{"draft":true,"assets":[]}`))
 	require.Error(t, err)
-	_, err = parseCCSwitchRelease([]byte(`{"draft":false,"prerelease":false,"assets":[]}`))
+	_, err = parsePonyofishRelease([]byte(`{"draft":false,"prerelease":false,"assets":[{"name":"manifest.json","browser_download_url":"https://github.com/kalisam2015/ponyofish/releases/download/v0.7.7/manifest.json"}]}`))
 	require.Error(t, err)
 }
 
-func TestCCSwitchDownloadsForReleasePageBuildsInstallerURLsFromStableTag(t *testing.T) {
-	packages, err := ccSwitchDownloadsForReleasePage("https://github.com/farion1231/cc-switch/releases/tag/v4.0.56")
+func TestPonyofishReleaseForPageBuildsURLsFromStableTag(t *testing.T) {
+	rel, err := ponyofishReleaseForPage("https://github.com/kalisam2015/ponyofish/releases/tag/v0.7.7")
 	require.NoError(t, err)
-	require.Len(t, packages, 5)
-	require.Equal(t, HomepageDownload{
-		ID:    "windows-x64",
-		Label: "Windows x64",
-		URL:   "https://github.com/farion1231/cc-switch/releases/download/v4.0.56/CC-Switch-v4.0.56-Windows.msi",
-	}, packages[0])
+	assert.Equal(t, "0.7.7", rel.Version)
+	assert.Equal(t, "https://github.com/kalisam2015/ponyofish/releases/download/v0.7.7/PonyoFish-Setup-0.7.7.exe", rel.ExeURL)
+	assert.Equal(t, "https://github.com/kalisam2015/ponyofish/releases/download/v0.7.7/manifest.json", rel.ManifestURL)
 
 	for _, location := range []string{
 		"",
-		"https://github.com/farion1231/cc-switch/releases",
-		"https://github.com/farion1231/cc-switch/releases/tag/v4.1.0-beta",
-		"https://github.com/evil/cc-switch/releases/tag/v4.0.56",
+		"https://github.com/kalisam2015/ponyofish/releases",
+		"https://github.com/kalisam2015/ponyofish/releases/tag/v0.7.6-beta",
+		"https://github.com/evil/ponyofish/releases/tag/v0.7.6",
 	} {
-		_, err := ccSwitchDownloadsForReleasePage(location)
+		_, err := ponyofishReleaseForPage(location)
 		require.Error(t, err, location)
 	}
+}
+
+func TestSyncPonyofishBundleVerifiesIntegrityAndPreservesRawManifestBytes(t *testing.T) {
+	exeV1 := []byte("brandhelper-exe-v1-binary-payload")
+	sumV1 := sha256.Sum256(exeV1)
+	payloadV1 := fmt.Sprintf(`{"helper":{"version":"0.7.6","size":%d,"sha256":"%s","urls":[]}}`, len(exeV1), hex.EncodeToString(sumV1[:]))
+	// Deliberate custom whitespace to verify raw bytes are preserved verbatim.
+	rawManifestV1 := []byte("{\n  \"payload\":  \"" + base64.StdEncoding.EncodeToString([]byte(payloadV1)) + "\",\n  \"sig\": \"test-sig-v1\"\n}\n")
+
+	var serveCorruptExe atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v0.7.6/manifest.json":
+			_, _ = w.Write(rawManifestV1)
+		case "/v0.7.6/BrandHelper-Setup-0.7.6.exe":
+			if serveCorruptExe.Load() {
+				_, _ = w.Write([]byte("corrupted-bytes"))
+				return
+			}
+			_, _ = w.Write(exeV1)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cacheDir, _ := setupHomepageDownloadCacheTest(t, server, nil)
+	latestHomepageDownloads.Lock()
+	prevRel := latestHomepageDownloads.ponyofish
+	prevExp := latestHomepageDownloads.ponyofishExpiresAt
+	latestHomepageDownloads.ponyofish = &ponyofishRelease{
+		Version:     "0.7.6",
+		Tag:         "v0.7.6",
+		ExeURL:      server.URL + "/v0.7.6/BrandHelper-Setup-0.7.6.exe",
+		ExeFilename: "BrandHelper-Setup-0.7.6.exe",
+		ManifestURL: server.URL + "/v0.7.6/manifest.json",
+	}
+	latestHomepageDownloads.ponyofishExpiresAt = homepageDownloadNow().Add(time.Hour)
+	latestHomepageDownloads.Unlock()
+	t.Cleanup(func() {
+		latestHomepageDownloads.Lock()
+		latestHomepageDownloads.ponyofish = prevRel
+		latestHomepageDownloads.ponyofishExpiresAt = prevExp
+		latestHomepageDownloads.Unlock()
+	})
+
+	// Corrupted exe must fail verification and leave nothing cached.
+	serveCorruptExe.Store(true)
+	err := syncPonyofishBundle(t.Context(), cacheDir, false)
+	require.Error(t, err)
+	_, _, hasExe := loadValidHomepageDownloadCache(cacheDir, "ponyofish", "windows-x64")
+	assert.False(t, hasExe)
+
+	// Valid exe succeeds and preserves exact raw manifest.json bytes.
+	serveCorruptExe.Store(false)
+	require.NoError(t, syncPonyofishBundle(t.Context(), cacheDir, false))
+
+	manifestPkg, err := OpenCachedHelperFile(t.Context(), "manifest.json")
+	require.NoError(t, err)
+	defer manifestPkg.Close()
+	gotManifest, err := io.ReadAll(manifestPkg.File)
+	require.NoError(t, err)
+	assert.Equal(t, rawManifestV1, gotManifest)
+	assert.Empty(t, manifestPkg.ContentDisposition)
+
+	exePkg, err := OpenCachedHelperFile(t.Context(), "BrandHelper-Setup-0.7.6.exe")
+	require.NoError(t, err)
+	defer exePkg.Close()
+	gotExe, err := io.ReadAll(exePkg.File)
+	require.NoError(t, err)
+	assert.Equal(t, exeV1, gotExe)
+	assert.Equal(t, "BrandHelper-Setup-0.7.6.exe", exePkg.Filename)
+
+	// Requesting an unknown version or unsafe path returns not found.
+	_, err = OpenCachedHelperFile(t.Context(), "BrandHelper-Setup-0.7.5.exe")
+	require.ErrorIs(t, err, ErrHomepageDownloadNotFound)
+	_, err = OpenCachedHelperFile(t.Context(), "../secret.txt")
+	require.ErrorIs(t, err, ErrHomepageDownloadNotFound)
+}
+
+func TestHomepageDownloadSyncSettingsAndDefaultStyleGate(t *testing.T) {
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	previous, hadPrevious := common.OptionMap["HomePageStyleConfig"]
+	common.OptionMap["HomePageStyleConfig"] = `{"style":"default","downloadMode":"proxy","downloadSyncMinutes":{"ponyofish":2,"claude":0,"codex":60}}`
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		defer common.OptionMapRWMutex.Unlock()
+		if hadPrevious {
+			common.OptionMap["HomePageStyleConfig"] = previous
+			return
+		}
+		delete(common.OptionMap, "HomePageStyleConfig")
+	})
+
+	enabled, mode, syncMins := homepageDownloadsSettings()
+	assert.False(t, enabled)
+	assert.Equal(t, "proxy", mode)
+	assert.Equal(t, 5, syncMins["ponyofish"])
+	assert.Equal(t, 0, syncMins["claude"])
+	assert.Equal(t, 60, syncMins["codex"])
+	assert.Equal(t, defaultClientSyncMinutes, syncMins["antigravity"])
+
+	// Default style must refuse manual sync trigger.
+	require.ErrorIs(t, TriggerHomepageDownloadSync("ponyofish"), ErrHomepageDownloadsClosed)
 }
 
 func TestParseAntigravityDownloadsFindsCurrentOfficialPackages(t *testing.T) {
@@ -70,8 +180,6 @@ func TestParseAntigravityDownloadsFindsCurrentOfficialPackages(t *testing.T) {
 		{ID: "windows-arm", Label: "Windows ARM64", URL: hub + "windows-arm/Antigravity-arm64.exe"},
 		{ID: "darwin-arm", Label: "macOS Apple Silicon", URL: hub + "darwin-arm/Antigravity.dmg"},
 		{ID: "darwin-x64", Label: "macOS Intel", URL: hub + "darwin-x64/Antigravity.dmg"},
-		{ID: "linux-x64", Label: "Linux x64 (.tar.gz)", URL: hub + "linux-x64/Antigravity.tar.gz"},
-		{ID: "linux-arm", Label: "Linux ARM64 (.tar.gz)", URL: hub + "linux-arm/Antigravity.tar.gz"},
 	}, packages)
 }
 
@@ -103,9 +211,9 @@ func TestHomepageDownloadSourceURLUsesAllowlistedPlatformMappings(t *testing.T) 
 }
 
 func TestHomepageDownloadHostAllowlistRequiresExactHTTPSHosts(t *testing.T) {
-	require.True(t, allowedHomepageDownloadHost("cc_switch", "release-assets.githubusercontent.com"))
-	require.False(t, allowedHomepageDownloadHost("cc_switch", "evil.github.com"))
-	require.False(t, allowedHomepageDownloadHost("cc_switch", "example.com"))
+	require.True(t, allowedHomepageDownloadHost("ponyofish", "release-assets.githubusercontent.com"))
+	require.False(t, allowedHomepageDownloadHost("ponyofish", "evil.github.com"))
+	require.False(t, allowedHomepageDownloadHost("ponyofish", "example.com"))
 }
 
 func TestHomepageDownloadsEnabledOnlyForSimpleHomepageStyle(t *testing.T) {
@@ -553,39 +661,39 @@ func TestOpenCachedHomepageDownloadBacksOffFailedVersionedUpdateAndFallsBackToDi
 	})
 
 	// Cache v1 and simulate a leftover crashed .pkg.tmp file.
-	body, _ := readCachedHomepagePackage(t, "cc_switch", "windows-x64")
+	body, _ := readCachedHomepagePackage(t, "ponyofish", "windows-x64")
 	assert.Equal(t, "app-v1", body)
-	staleTmp := filepath.Join(cacheDir, "cc_switch__windows-x64__12345_1.pkg.tmp")
+	staleTmp := filepath.Join(cacheDir, "ponyofish__windows-x64__12345_1.pkg.tmp")
 	require.NoError(t, os.WriteFile(staleTmp, []byte("partial"), 0o600))
 
 	// Even if metadata lookup fails (e.g. GitHub outage after restart), cached file is still served.
 	resolveErr.Store(true)
-	body, _ = readCachedHomepagePackage(t, "cc_switch", "windows-x64")
+	body, _ = readCachedHomepagePackage(t, "ponyofish", "windows-x64")
 	assert.Equal(t, "app-v1", body)
 	resolveErr.Store(false)
 
 	// v2 appears but fails with 502: retry is backed off for 5 minutes instead of hammering upstream.
 	activePath.Store("/v2/app.msi")
 	failV2.Store(true)
-	body, _ = readCachedHomepagePackage(t, "cc_switch", "windows-x64")
+	body, _ = readCachedHomepagePackage(t, "ponyofish", "windows-x64")
 	assert.Equal(t, "app-v1", body)
-	waitForHomepageDownloadIdle(t, "cc_switch", "windows-x64")
+	waitForHomepageDownloadIdle(t, "ponyofish", "windows-x64")
 	assert.Equal(t, int32(1), v2Calls.Load())
 
 	advance(1 * time.Minute)
-	body, _ = readCachedHomepagePackage(t, "cc_switch", "windows-x64")
+	body, _ = readCachedHomepagePackage(t, "ponyofish", "windows-x64")
 	assert.Equal(t, "app-v1", body)
-	waitForHomepageDownloadIdle(t, "cc_switch", "windows-x64")
+	waitForHomepageDownloadIdle(t, "ponyofish", "windows-x64")
 	assert.Equal(t, int32(1), v2Calls.Load(), "failed versioned update should respect retry backoff")
 
 	// After backoff expires and upstream recovers, v2 is fetched and stale .pkg.tmp is cleaned up.
 	failV2.Store(false)
 	advance(5 * time.Minute)
-	body, _ = readCachedHomepagePackage(t, "cc_switch", "windows-x64")
+	body, _ = readCachedHomepagePackage(t, "ponyofish", "windows-x64")
 	assert.Equal(t, "app-v1", body)
-	waitForHomepageDownloadIdle(t, "cc_switch", "windows-x64")
+	waitForHomepageDownloadIdle(t, "ponyofish", "windows-x64")
 
-	body, _ = readCachedHomepagePackage(t, "cc_switch", "windows-x64")
+	body, _ = readCachedHomepagePackage(t, "ponyofish", "windows-x64")
 	assert.Equal(t, "app-v2", body)
 	assert.Equal(t, int32(2), v2Calls.Load())
 	_, err := os.Stat(staleTmp)

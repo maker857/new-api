@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +20,12 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 	SetTaskPluginProtocolRouter(router)
 	SetVideoRouter(router)
 	SetTaskRouter(router)
+	// Serve /helper/* directly without gzip so installer downloads support
+	// Content-Length and Range, and manifest.json keeps raw signed bytes.
+	helperRouter := router.Group("/helper")
+	helperRouter.Use(middleware.RouteTag("helper"))
+	helperRouter.GET("/:filename", controller.ProxyHelperDownload)
+	helperRouter.HEAD("/:filename", controller.ProxyHelperDownload)
 	pluginDispatcher := SetPluginRouter(router)
 	frontendBaseUrl := os.Getenv("FRONTEND_BASE_URL")
 	if common.IsMasterNode && frontendBaseUrl != "" {

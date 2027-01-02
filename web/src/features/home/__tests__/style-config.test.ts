@@ -125,6 +125,26 @@ describe('homepage style settings', () => {
     )
     expect(safeHomepageActionTarget('//example.org/guide')).toBeUndefined()
   })
+  it('normalizes per-tool download sync intervals', () => {
+    expect(
+      parseHomePageStyle(
+        JSON.stringify({
+          style: 'simple',
+          downloadSyncMinutes: {
+            ponyofish: 2,
+            claude: 0,
+            codex: 60,
+            antigravity: -10,
+          },
+        })
+      ).downloadSyncMinutes
+    ).toEqual({
+      ponyofish: 5,
+      claude: 0,
+      codex: 60,
+      antigravity: 720,
+    })
+  })
   it('only accepts absolute HTTP(S) addresses without credentials', () => {
     expect(safeHomePageUrl(' https://example.com/v1 ')).toBe(
       'https://example.com/v1'

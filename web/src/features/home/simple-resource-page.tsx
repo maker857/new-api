@@ -72,7 +72,6 @@ export function SimpleResourcePage({
     if (typeof navigator === 'undefined') return 'Windows'
     const platform = navigator.userAgent.toLowerCase()
     if (platform.includes('mac')) return 'macOS'
-    if (platform.includes('linux')) return 'Linux'
     return 'Windows'
   })
   const [docsTab, setDocsTab] = useState('endpoints')
@@ -185,19 +184,19 @@ print(response.choices[0].message.content)`
   ]
   const downloads = [
     {
-      id: 'cc_switch',
-      name: 'CC Switch',
+      id: 'ponyofish',
+      name: 'BrandHelper',
       packages: [],
       description: t(
-        'A third-party tool for managing supported client configurations.'
+        'A helper tool for configuring supported AI clients and managing updates.'
       ),
-      url: 'https://github.com/farion1231/cc-switch/releases',
+      url: 'https://github.com/kalisam2015/ponyofish/releases',
     },
     {
       id: 'claude',
       name: 'Claude',
       description: t(
-        'Offline installer that needs no proxy. Set up CC Switch before you open Claude for the first time, or Claude shows a region restriction.'
+        'Offline installer that needs no proxy. Set up BrandHelper before you open Claude for the first time, or Claude shows a region restriction.'
       ),
       url: 'https://claude.com/download',
       packages: [
@@ -222,7 +221,7 @@ print(response.choices[0].message.content)`
       id: 'codex',
       name: 'Codex',
       description: t(
-        'Set up CC Switch before you open Codex, so it uses this site instead of asking you to sign in to an OpenAI account.'
+        'Set up BrandHelper before you open Codex, so it uses this site instead of asking you to sign in to an OpenAI account.'
       ),
       url: 'https://openai.com/codex/',
       packages: [
@@ -542,7 +541,7 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                     onValueChange={(value) => {
                       if (value) setDownloadPlatform(value)
                     }}
-                    items={['Windows', 'macOS', 'Linux'].map((value) => ({
+                    items={['Windows', 'macOS'].map((value) => ({
                       value,
                       label: value,
                     }))}
@@ -554,7 +553,7 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {['Windows', 'macOS', 'Linux'].map((platform) => (
+                      {['Windows', 'macOS'].map((platform) => (
                         <SelectItem key={platform} value={platform}>
                           {platform}
                         </SelectItem>
@@ -568,7 +567,7 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                 >
                   <TabsList className='grid h-auto w-full grid-cols-3 gap-2 bg-transparent p-0 group-data-horizontal/tabs:h-auto'>
                     {downloads
-                      .filter((item) => item.id !== 'cc_switch')
+                      .filter((item) => item.id !== 'ponyofish')
                       .map((item) => (
                         <TabsTrigger
                           key={item.id}
@@ -585,11 +584,52 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                   >
                     {downloadItems.map((item) => {
                       let packages = item.packages
-                      if (item.id === 'cc_switch') {
-                        packages = latestDownloads?.cc_switch ?? []
+                      if (item.id === 'ponyofish') {
+                        const fetched = latestDownloads?.ponyofish ?? []
+                        if (fetched.length > 0) {
+                          packages = fetched
+                        } else if (config.downloadMode === 'proxy') {
+                          packages = [
+                            {
+                              id: 'windows-x64',
+                              label: 'Windows x64',
+                              url: item.url,
+                            },
+                          ]
+                        } else {
+                          packages = []
+                        }
                       }
                       if (item.id === 'antigravity') {
-                        packages = latestDownloads?.antigravity ?? []
+                        const fetched = latestDownloads?.antigravity ?? []
+                        if (fetched.length > 0) {
+                          packages = fetched
+                        } else if (config.downloadMode === 'proxy') {
+                          packages = [
+                            {
+                              id: 'windows-x64',
+                              label: 'Windows x64',
+                              url: item.url,
+                            },
+                            {
+                              id: 'windows-arm',
+                              label: 'Windows ARM64',
+                              url: item.url,
+                            },
+                            {
+                              id: 'darwin-arm',
+                              label: 'macOS Apple Silicon',
+                              url: item.url,
+                            },
+                            {
+                              id: 'darwin-x64',
+                              label: 'macOS Intel',
+                              url: item.url,
+                            },
+                          ]
+                        } else {
+                          packages = []
+                        }
                       }
                       const setup =
                         item.id === 'claude' || item.id === 'codex'
@@ -613,15 +653,15 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                               className={`text-xs font-semibold ${accentClass}`}
                             >
                               {t('Step {{number}}', {
-                                number: item.id === 'cc_switch' ? 1 : 2,
+                                number: item.id === 'ponyofish' ? 1 : 2,
                               })}{' '}
                               ·{' '}
-                              {item.id === 'cc_switch'
+                              {item.id === 'ponyofish'
                                 ? t('Connection manager')
                                 : t('AI client')}
                             </p>
                             <h2 className='mt-1 text-lg font-bold'>
-                              {item.id === 'cc_switch'
+                              {item.id === 'ponyofish'
                                 ? item.name
                                 : t('{{name}} Desktop', { name: item.name })}
                             </h2>
@@ -640,7 +680,7 @@ export OPENAI_API_KEY='YOUR_API_KEY'`
                                     <ol className='list-decimal space-y-1 pl-5 text-sm leading-6 text-[#5f5a52] dark:text-[#cbc3b6]'>
                                       <li>
                                         {t(
-                                          'Open CC Switch, choose {{app}} on the left, and click Add provider at the top right.',
+                                          'Open BrandHelper, choose {{app}}, and fill in an API key created in the console and the request address below.',
                                           { app: setup.app }
                                         )}
                                       </li>

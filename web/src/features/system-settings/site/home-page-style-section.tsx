@@ -16,10 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { RefreshCw } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CopyButton } from '@/components/copy-button'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
@@ -38,11 +45,19 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import {
+  getHomepageDownloadSyncStatus,
+  triggerHomepageDownloadSync,
+} from '@/features/home/api'
+import {
+  HOMEPAGE_DOWNLOAD_PROVIDERS,
   parseHomePageStyle,
   safeHomepageActionTarget,
   safeHomePageUrl,
+  type HomepageDownloadProvider,
   type HomePageStyleConfig,
 } from '@/features/home/style-config'
+import { toIntlLocale } from '@/i18n/languages'
+import { handleServerError } from '@/lib/handle-server-error'
 
 import { FormNavigationGuard } from '../components/form-navigation-guard'
 import {
@@ -54,22 +69,55 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 
-export function HomePageStyleSection({
-  defaultValue,
-}: {
-  defaultValue: string
-}) {
-  const { t } = useTranslation()
+const TOOL_LABELS: Record<HomepageDownloadProvider, string> = {
+  ponyofish: 'BrandHelper (Ponyofish)',
+  claude: 'Claude Desktop',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+}
+
+export function HomePageStyleSection(props: { defaultValue: string }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const queryClient = useQueryClient()
   const updateOption = useUpdateOption()
+  const savedConfig = parseHomePageStyle(props.defaultValue)
+  const [pendingSubmitValues, setPendingSubmitValues] =
+    useState<HomePageStyleConfig | null>(null)
   const form = useForm<HomePageStyleConfig>({
-    defaultValues: parseHomePageStyle(defaultValue),
+    defaultValues: savedConfig,
   })
   const style = useWatch({ control: form.control, name: 'style' })
   useEffect(() => {
-    form.reset(parseHomePageStyle(defaultValue))
-  }, [defaultValue, form])
+    form.reset(parseHomePageStyle(props.defaultValue))
+  }, [props.defaultValue, form])
+
+  const syncStatusQuery = useQuery({
+    queryKey: ['homepage-download-sync-status'],
+    queryFn: getHomepageDownloadSyncStatus,
+    enabled: savedConfig.style === 'simple',
+    refetchInterval: (query) => {
+      const tools = query.state.data?.tools ?? []
+      return tools.some((tool) => tool.syncing) ? 5000 : false
+    },
+  })
+
+  const syncMutation = useMutation({
+    mutationFn: (provider?: string) => triggerHomepageDownloadSync(provider),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['homepage-download-sync-status'], data)
+      toast.success(t('Version check started'))
+    },
+    onError: (error) => {
+      handleServerError(error, t('Failed to start version check'))
+    },
+  })
+
   const fields: {
-    name: Exclude<keyof HomePageStyleConfig, 'style'>
+    name: Exclude<
+      keyof HomePageStyleConfig,
+      'style' | 'downloadMode' | 'downloadSyncMinutes'
+    >
     label: string
     multiline?: boolean
     url?: boolean
@@ -140,16 +188,67 @@ export function HomePageStyleSection({
       )}
     />
   )
-  const onSubmit = form.handleSubmit(async (values) => {
+
+  const commitSave = async (values: HomePageStyleConfig) => {
+    const normalized = parseHomePageStyle(JSON.stringify(values))
     await updateOption.mutateAsync({
       key: 'HomePageStyleConfig',
-      value: JSON.stringify(values),
+      value: JSON.stringify(normalized),
     })
-    form.reset(parseHomePageStyle(JSON.stringify(values)))
+    form.reset(normalized)
+    await queryClient.invalidateQueries({
+      queryKey: ['homepage-download-sync-status'],
+    })
+  }
+
+  const onSubmit = form.handleSubmit(async (values) => {
+    const enablingSimple =
+      savedConfig.style !== 'simple' && values.style === 'simple'
+    const enablingProxyPrefetch =
+      values.style === 'simple' &&
+      values.downloadMode === 'proxy' &&
+      (savedConfig.style !== 'simple' || savedConfig.downloadMode !== 'proxy')
+    if (enablingSimple || enablingProxyPrefetch) {
+      setPendingSubmitValues(values)
+      return
+    }
+    await commitSave(values)
   })
+
+  const formatTimestamp = (iso?: string) => {
+    if (!iso) return t('Never')
+    const date = new Date(iso)
+    if (Number.isNaN(date.getTime())) return t('Never')
+    return date.toLocaleString(locale)
+  }
+
+  const statusByProvider = new Map(
+    (syncStatusQuery.data?.tools ?? []).map((tool) => [tool.provider, tool])
+  )
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : ''
+
   return (
     <SettingsSection title={t('Homepage style')}>
       <FormNavigationGuard when={form.formState.isDirty} />
+      <ConfirmDialog
+        open={pendingSubmitValues !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingSubmitValues(null)
+        }}
+        title={t('Enable simple homepage style?')}
+        desc={t(
+          'Switching to the simple homepage enables client download routes and automatic background pre-downloading of installer packages when proxy mode is active, which may use significant server disk space.'
+        )}
+        confirmText={t('Confirm switch')}
+        isLoading={updateOption.isPending}
+        handleConfirm={async () => {
+          if (!pendingSubmitValues) return
+          const values = pendingSubmitValues
+          setPendingSubmitValues(null)
+          await commitSave(values)
+        }}
+      />
       <Form {...form}>
         <SettingsForm onSubmit={onSubmit}>
           <SettingsPageFormActions
@@ -247,6 +346,181 @@ export function HomePageStyleSection({
                   </SettingsFormGridItem>
                 ))}
               </SettingsFormGrid>
+              <div className='space-y-4 rounded-xl border p-4'>
+                <div className='flex flex-wrap items-center justify-between gap-2'>
+                  <div>
+                    <h3 className='text-sm font-medium'>
+                      {t('Download version check & sync')}
+                    </h3>
+                    <p className='text-muted-foreground text-xs'>
+                      {t(
+                        'Configure how often each tool checks for new releases (in minutes). Minimum 5 minutes; enter 0 to disable automatic checks.'
+                      )}
+                    </p>
+                  </div>
+                  {savedConfig.style === 'simple' && (
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      disabled={syncMutation.isPending}
+                      onClick={() => syncMutation.mutate(undefined)}
+                    >
+                      <RefreshCw
+                        aria-hidden='true'
+                        className={
+                          syncMutation.isPending ? 'animate-spin' : undefined
+                        }
+                      />
+                      {t('Check all now')}
+                    </Button>
+                  )}
+                </div>
+                <div className='grid gap-4 md:grid-cols-2'>
+                  {HOMEPAGE_DOWNLOAD_PROVIDERS.map((provider) => {
+                    const toolStatus = statusByProvider.get(provider)
+                    return (
+                      <div
+                        key={provider}
+                        className='space-y-3 rounded-lg border p-3'
+                      >
+                        <div className='flex flex-wrap items-center justify-between gap-2'>
+                          <div className='flex items-center gap-2'>
+                            <span className='text-sm font-medium'>
+                              {TOOL_LABELS[provider]}
+                            </span>
+                            {toolStatus?.version && (
+                              <Badge variant='secondary'>
+                                v{toolStatus.version}
+                              </Badge>
+                            )}
+                            {toolStatus?.syncing && (
+                              <Badge variant='outline'>
+                                {t('Syncing...')}
+                              </Badge>
+                            )}
+                          </div>
+                          {savedConfig.style === 'simple' && (
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant='ghost'
+                              disabled={
+                                syncMutation.isPending || toolStatus?.syncing
+                              }
+                              onClick={() => syncMutation.mutate(provider)}
+                            >
+                              <RefreshCw
+                                aria-hidden='true'
+                                className={
+                                  toolStatus?.syncing
+                                    ? 'animate-spin'
+                                    : undefined
+                                }
+                              />
+                              {t('Check now')}
+                            </Button>
+                          )}
+                        </div>
+                        <FormField
+                          control={form.control}
+                          name={`downloadSyncMinutes.${provider}`}
+                          rules={{
+                            validate: (value) => {
+                              const num = Number(value)
+                              if (!Number.isFinite(num) || num < 0) {
+                                return t('Enter 0 or a value of at least 5')
+                              }
+                              if (num > 0 && num < 5) {
+                                return t('Enter 0 or a value of at least 5')
+                              }
+                              return true
+                            },
+                          }}
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>
+                                {t('Check interval (minutes)')}
+                              </FormLabel>
+                              <FormControl>
+                                <Input
+                                  type='number'
+                                  min={0}
+                                  max={10080}
+                                  step={1}
+                                  value={
+                                    Number.isNaN(field.value)
+                                      ? ''
+                                      : field.value
+                                  }
+                                  onChange={(e) => {
+                                    const raw = e.target.value
+                                    field.onChange(
+                                      raw === '' ? Number.NaN : Number(raw)
+                                    )
+                                  }}
+                                  onBlur={(e) => {
+                                    if (e.target.value === '') {
+                                      field.onChange(0)
+                                    }
+                                    field.onBlur()
+                                  }}
+                                />
+                              </FormControl>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        {toolStatus && (
+                          <div className='text-muted-foreground space-y-1.5 text-xs'>
+                            <div className='flex flex-wrap gap-x-4 gap-y-1'>
+                              <span>
+                                {t('Cached files')}: {toolStatus.cached_files}/
+                                {toolStatus.total_files}
+                              </span>
+                              <span>
+                                {t('Last synced')}:{' '}
+                                {formatTimestamp(toolStatus.last_synced_at)}
+                              </span>
+                            </div>
+                            {toolStatus.last_error && (
+                              <p className='text-destructive break-all'>
+                                {toolStatus.last_error}
+                              </p>
+                            )}
+                            {toolStatus.download_urls &&
+                              toolStatus.download_urls.length > 0 && (
+                                <div className='space-y-1 pt-1'>
+                                  {toolStatus.download_urls.map((item) => {
+                                    const fullUrl = `${origin}${item.url}`
+                                    return (
+                                      <div
+                                        key={item.id}
+                                        className='flex items-center justify-between gap-2 rounded border px-2 py-1'
+                                      >
+                                        <span className='min-w-0 truncate font-mono text-[11px]'>
+                                          {item.label}: {item.url}
+                                        </span>
+                                        <CopyButton
+                                          value={fullUrl}
+                                          size='sm'
+                                          variant='ghost'
+                                          className='h-6 shrink-0 px-2 text-xs'
+                                        >
+                                          {t('Copy')}
+                                        </CopyButton>
+                                      </div>
+                                    )
+                                  })}
+                                </div>
+                              )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
             </>
           )}
         </SettingsForm>

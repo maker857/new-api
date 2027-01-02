@@ -40,11 +40,56 @@ export async function getHomePageContent(): Promise<HomePageContentResponse> {
 
 export type HomepageDownload = { id: string; label: string; url: string }
 export type HomepageDownloads = {
-  cc_switch?: HomepageDownload[]
+  ponyofish?: HomepageDownload[]
+  ponyofish_version?: string
   antigravity?: HomepageDownload[]
 }
 
 export async function getHomepageDownloads(): Promise<HomepageDownloads> {
   const response = await api.get('/api/home/downloads')
   return response.data
+}
+
+export type HomepageDownloadToolStatus = {
+  provider: string
+  version?: string
+  interval_minutes: number
+  last_checked_at?: string
+  last_synced_at?: string
+  syncing: boolean
+  last_error?: string
+  cached_files: number
+  total_files: number
+  download_urls?: HomepageDownload[]
+}
+
+export type HomepageDownloadSyncStatus = {
+  enabled: boolean
+  download_mode: string
+  tools: HomepageDownloadToolStatus[]
+}
+
+export async function getHomepageDownloadSyncStatus(): Promise<HomepageDownloadSyncStatus> {
+  const response = await api.get('/api/option/homepage-downloads/status')
+  if (!response.data?.success) {
+    throw new Error(
+      response.data?.message || 'Failed to load download sync status'
+    )
+  }
+  return response.data.data
+}
+
+export async function triggerHomepageDownloadSync(
+  provider?: string
+): Promise<HomepageDownloadSyncStatus> {
+  const response = await api.post(
+    '/api/option/homepage-downloads/sync',
+    provider ? { provider } : {}
+  )
+  if (!response.data?.success) {
+    throw new Error(
+      response.data?.message || 'Failed to trigger download sync'
+    )
+  }
+  return response.data.data
 }

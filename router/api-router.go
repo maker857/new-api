@@ -31,6 +31,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/status", controller.GetStatus)
 		apiRouter.GET("/home/downloads", controller.GetHomepageDownloads)
 		apiRouter.GET("/home/downloads/file", controller.ProxyHomepageDownload)
+		apiRouter.HEAD("/home/downloads/file", controller.ProxyHomepageDownload)
 		apiRouter.GET("/uptime/status", controller.GetUptimeKumaStatus)
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
 		apiRouter.GET("/status/test", middleware.AdminAuth(), controller.TestStatus)
@@ -241,6 +242,8 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.POST("/waffo-pancake/save", controller.SaveWaffoPancake)
 			optionRoute.POST("/waffo-pancake/subscription-product", controller.CreateWaffoPancakeSubscriptionProduct)
 			optionRoute.GET("/waffo-pancake/subscription-product-options", controller.ListWaffoPancakeSubscriptionProductOptions)
+			optionRoute.GET("/homepage-downloads/status", controller.GetHomepageDownloadSyncStatus)
+			optionRoute.POST("/homepage-downloads/sync", controller.TriggerHomepageDownloadSync)
 		}
 
 		// Custom OAuth provider management (root only)

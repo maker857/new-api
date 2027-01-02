@@ -68,7 +68,9 @@ func ProxyHomepageDownload(c *gin.Context) {
 	}
 	defer pkg.Close()
 
-	c.Header("Content-Disposition", pkg.ContentDisposition)
+	if pkg.ContentDisposition != "" {
+		c.Header("Content-Disposition", pkg.ContentDisposition)
+	}
 	if pkg.ContentType != "" {
 		c.Header("Content-Type", pkg.ContentType)
 	}
@@ -84,6 +86,81 @@ func ProxyHomepageDownload(c *gin.Context) {
 	}
 	c.Status(http.StatusOK)
 	_, _ = io.Copy(c.Writer, pkg.Stream)
+}
+
+func ProxyHelperDownload(c *gin.Context) {
+	if !service.HomepageDownloadsEnabled() {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	pkg, err := service.OpenCachedHelperFile(c.Request.Context(), c.Param("filename"))
+	if err != nil {
+		if errors.Is(err, service.ErrHomepageDownloadNotFound) {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.AbortWithStatus(http.StatusBadGateway)
+		return
+	}
+	defer pkg.Close()
+
+	if pkg.ContentDisposition != "" {
+		c.Header("Content-Disposition", pkg.ContentDisposition)
+	}
+	if pkg.ContentType != "" {
+		c.Header("Content-Type", pkg.ContentType)
+	}
+	if pkg.ETag != "" {
+		c.Header("ETag", pkg.ETag)
+	}
+	if pkg.File != nil {
+		http.ServeContent(c.Writer, c.Request, pkg.Filename, pkg.ModTime, pkg.File)
+		return
+	}
+	if pkg.ContentLength >= 0 {
+		c.Header("Content-Length", strconv.FormatInt(pkg.ContentLength, 10))
+	}
+	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, pkg.Stream)
+}
+
+func GetHomepageDownloadSyncStatus(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    service.GetHomepageDownloadSyncStatus(),
+	})
+}
+
+func TriggerHomepageDownloadSync(c *gin.Context) {
+	var req struct {
+		Provider string `json:"provider"`
+	}
+	if c.Request.ContentLength > 0 {
+		if err := common.DecodeJson(c.Request.Body, &req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"message": "Invalid request payload",
+			})
+			return
+		}
+	}
+	if err := service.TriggerHomepageDownloadSync(req.Provider); err != nil {
+		statusCode := http.StatusBadRequest
+		if errors.Is(err, service.ErrHomepageDownloadNotFound) {
+			statusCode = http.StatusNotFound
+		}
+		c.JSON(statusCode, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    service.GetHomepageDownloadSyncStatus(),
+	})
 }
 
 func GetStatus(c *gin.Context) {

@@ -139,6 +139,9 @@ func main() {
 	// Refresh externally managed error-rewrite monitor rules when configured.
 	service.StartErrorRewriteMonitorPullTask()
 
+	// Periodically check and pre-download client packages when simple homepage is enabled.
+	service.StartHomepageDownloadSyncTask()
+
 	// Report this process as a system instance so the System Info page can show
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()
